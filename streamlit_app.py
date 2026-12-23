@@ -47,32 +47,40 @@ groq_enabled = groq_ready and os.getenv("ALLOW_INTERNAL_GROQ") == "1"
 with st.form("question-form"):
     question = st.text_area("규정 질문", max_chars=1000)
     as_of = st.date_input("기준일", value=datetime.now(ZoneInfo("Asia/Seoul")).date())
-    use_groq = st.checkbox("Groq으로 근거 요약", disabled=not groq_enabled,
+    use_groq = st.checkbox("Groq으로 답변 생성", value=groq_enabled, disabled=not groq_enabled,
                           help="켜면 질문과 검색된 발췌문을 Groq에 전송합니다.")
-    submitted = st.form_submit_button("검색", type="primary")
+    submitted = st.form_submit_button("답변 보기", type="primary")
 
 if submitted:
     if len(question.strip()) < 2:
         st.warning("질문을 두 글자 이상 입력하세요.")
     else:
-        try:
-            with st.spinner("규정 근거를 찾고 있습니다."):
-                result = ask(Question(question=question, as_of=as_of,
-                                      mode="groq" if use_groq and groq_enabled else "search"))
-        except HTTPException as exc:
-            st.error(exc.detail)
+        with st.spinner("규정 근거를 확인하고 있습니다."):
+            request = Question(question=question, as_of=as_of,
+                               mode="groq" if use_groq and groq_enabled else "search")
+            try:
+                result = ask(request)
+            except HTTPException as exc:
+                st.warning(f"{exc.detail} 아래에서 검색된 원문을 확인할 수 있습니다.")
+                result = ask(Question(question=question, as_of=as_of))
+
+        st.subheader("답변")
+        if result["answer"]:
+            st.text(result["answer"])
         else:
-            if result["answer"]:
-                st.subheader("답변")
-                st.text(result["answer"])
-            if result["sources"]:
-                st.subheader("근거 규정")
-            for source in result["sources"]:
-                label = " · ".join(filter(None, [source["title"], source["article_no"]]))
-                with st.expander(label):
-                    st.caption(f"시행일 {source['effective_date']}")
-                    if source["page_start"]:
-                        st.caption(f"PDF {source['page_start']}–{source['page_end']}페이지")
-                    st.text(source["excerpt"])
-                    if source["excerpt_truncated"]:
-                        st.caption("이 발췌문은 원문 일부입니다.")
+            source = result["sources"][0]
+            st.caption("검색 순위가 가장 높은 규정의 원문 발췌")
+            st.text(source["excerpt"])
+            if source["excerpt_truncated"]:
+                st.caption("조건과 예외는 아래 근거 규정에서 원문을 확인하세요.")
+        if result["sources"]:
+            st.subheader("근거 규정")
+        for source in result["sources"]:
+            label = " · ".join(filter(None, [source["title"], source["article_no"]]))
+            with st.expander(label):
+                st.caption(f"시행일 {source['effective_date']}")
+                if source["page_start"]:
+                    st.caption(f"PDF {source['page_start']}–{source['page_end']}페이지")
+                st.text(source["excerpt"])
+                if source["excerpt_truncated"]:
+                    st.caption("이 발췌문은 원문 일부입니다.")

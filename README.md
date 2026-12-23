@@ -11,14 +11,15 @@ python -m streamlit run streamlit_app.py
 
 ## GitHub와 Streamlit Community Cloud
 
-이 저장소에는 내부 규정 원본이 포함되어 있습니다. 운영 시 조직에서 허용한 공개 범위와 직원 접근권한을 적용하세요. Streamlit Community Cloud의 **Create app**에서 저장소와 브랜치를 선택하고 메인 파일을 `streamlit_app.py`로 지정합니다. Groq 답변을 활성화하려면 앱의 **Settings → Secrets**에 다음 값을 저장합니다. 모델은 Groq 계정에서 사용 가능한 JSON 모드 지원 모델 ID를 지정합니다.
+이 저장소에는 내부 규정 원본이 포함되어 있습니다. 운영 시 조직에서 허용한 공개 범위와 직원 접근권한을 적용하세요. Streamlit Community Cloud의 **Create app**에서 저장소와 브랜치를 선택하고 메인 파일을 `streamlit_app.py`로 지정합니다. Groq 답변을 활성화하려면 외부 전송이 허용된 환경에서 앱의 **Settings → Secrets**에 다음 값을 저장합니다. 모델은 Groq 계정에서 사용 가능한 JSON 모드 지원 모델 ID를 지정합니다.
 
 ```toml
 GROQ_API_KEY = "키"
 GROQ_MODEL = "모델 ID"
+ALLOW_INTERNAL_GROQ = "1"
 ```
 
-Streamlit은 최상위 Secrets 값을 환경 변수로 제공합니다. 키를 설정하지 않아도 검색을 사용할 수 있습니다.
+Streamlit은 최상위 Secrets 값을 환경 변수로 제공합니다. 세 설정이 모두 있으면 답변 생성이 기본 선택됩니다. 설정이 없거나 Groq 호출에 실패하면 답변 영역에 검색된 규정 원문을 표시합니다.
 
 ## 내부 운영
 
