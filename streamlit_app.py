@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 import streamlit as st
 
-from regulation_agent.app import Question, approve, ask, register
+from regulation_agent.app import Question, approve, ask, document_inventory, register
 from regulation_agent.register_catalog import read_catalog
 
 
@@ -27,8 +27,9 @@ def bundled_database():
     return directory, path
 
 
-st.set_page_config(page_title="해외사무소 규정 검색", page_icon="🔎")
-st.title("해외사무소 규정 검색")
+TITLE = "해외사무소 총무(운영 업무) 지원 에이전트"
+st.set_page_config(page_title=TITLE, page_icon="🔎")
+st.title(TITLE)
 
 # An existing deployment database takes precedence over the bundled sources.
 configured_db = os.getenv("INTERNAL_REGULATION_DB")
@@ -42,14 +43,30 @@ else:
     os.environ["REGULATION_DB"] = database_path
     st.caption("시행일이 확인된 규정을 기준일에 맞춰 검색합니다.")
 
-groq_ready = bool(os.getenv("GROQ_API_KEY") and os.getenv("GROQ_MODEL"))
-groq_enabled = groq_ready and os.getenv("ALLOW_INTERNAL_GROQ") == "1"
+missing = [name for name in ("GROQ_API_KEY", "GROQ_MODEL") if not os.getenv(name, "").strip()]
+if os.getenv("ALLOW_INTERNAL_GROQ", "").strip() != "1":
+    missing.append('ALLOW_INTERNAL_GROQ = "1"')
+groq_enabled = not missing
+inventory_panel = st.container()
+with st.expander("Groq 답변 생성 도움말"):
+    st.write("Groq 답변을 선택하면 질문과 검색된 규정 발췌문이 Groq에 전송됩니다.")
+    if missing:
+        st.write("Streamlit 앱 관리자의 Settings → Secrets에 다음 설정이 필요합니다.")
+        st.code("\n".join(missing), language=None)
+    else:
+        st.caption(f"설정된 모델 {os.environ['GROQ_MODEL']}")
+
 with st.form("question-form"):
     question = st.text_area("규정 질문", max_chars=1000)
     as_of = st.date_input("기준일", value=datetime.now(ZoneInfo("Asia/Seoul")).date())
-    use_groq = st.checkbox("Groq으로 답변 생성", value=groq_enabled, disabled=not groq_enabled,
-                          help="켜면 질문과 검색된 발췌문을 Groq에 전송합니다.")
+    use_groq = st.checkbox("Groq으로 답변 생성", value=groq_enabled, disabled=not groq_enabled)
+    if missing:
+        st.caption("Groq 사용에 필요한 설정 · " + ", ".join(missing))
     submitted = st.form_submit_button("답변 보기", type="primary")
+
+with inventory_panel.expander("참고 규정 및 시행일", expanded=True):
+    st.caption(f"조회 기준일 {as_of.isoformat()}")
+    st.dataframe(document_inventory(as_of), hide_index=True)
 
 if submitted:
     if len(question.strip()) < 2:
@@ -65,6 +82,10 @@ if submitted:
                 result = ask(Question(question=question, as_of=as_of))
 
         st.subheader("답변")
+        if result.get("model"):
+            st.caption(f"Groq 응답 모델 · {result['model']}")
+        elif result.get("requested_model"):
+            st.caption(f"Groq 요청 모델 · {result['requested_model']} (응답 모델 ID 미제공)")
         if result["answer"]:
             st.text(result["answer"])
         else:

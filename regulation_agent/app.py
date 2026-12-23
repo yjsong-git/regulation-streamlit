@@ -58,6 +58,28 @@ def compact(text):
     return re.sub(r"[^가-힣a-z0-9]", "", unicodedata.normalize("NFC", text).lower())
 
 
+def document_inventory(as_of):
+    with closing(database()) as db:
+        rows = db.execute("""SELECT doc_id, effective_date, approved, manifest
+            FROM versions ORDER BY doc_id, effective_date DESC, version_id""").fetchall()
+    active_documents = set()
+    inventory = []
+    for row in rows:
+        document = json.loads(row["manifest"])["document"]
+        effective = row["effective_date"]
+        if not row["approved"]:
+            status = "검토 대기"
+        elif not effective or effective > as_of.isoformat():
+            status = "기준일 이후 시행"
+        elif row["doc_id"] in active_documents:
+            status = "이전 버전"
+        else:
+            status = "검색에 사용"
+            active_documents.add(row["doc_id"])
+        inventory.append({"문서명": document["title"], "시행일": effective or "미확인", "상태": status})
+    return inventory
+
+
 def search(question, as_of, doc_id=None):
     with closing(database()) as db:
         rows = db.execute("""SELECT * FROM (
@@ -121,7 +143,8 @@ def generate(question, evidence, key, model):
                 {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
             ]})
     response.raise_for_status()
-    result = json.loads(response.json()["choices"][0]["message"]["content"])
+    completion = response.json()
+    result = json.loads(completion["choices"][0]["message"]["content"])
     answer, ids = result["answer"], result["source_ids"]
     if not isinstance(answer, str) or not answer.strip() or not isinstance(ids, list) or any(
         type(i) is not int or not 1 <= i <= len(evidence) for i in ids
@@ -129,7 +152,8 @@ def generate(question, evidence, key, model):
         raise ValueError("Invalid model response")
     if not ids:
         return insufficient()
-    return {"status": "answered", "answer": answer,
+    return {"status": "answered", "answer": answer, "model": completion.get("model"),
+            "requested_model": model,
             "sources": [evidence[i - 1] for i in dict.fromkeys(ids)]}
 
 
