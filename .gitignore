@@ -1,0 +1,11 @@
+__pycache__/
+.venv/
+.env*
+.streamlit/secrets.toml
+*.sqlite*
+*.db*
+*.hwpx
+*.hwp
+*.pdf
+*.chunks.json
+attachments/
