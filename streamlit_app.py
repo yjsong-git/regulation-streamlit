@@ -9,31 +9,28 @@ from fastapi import HTTPException
 import streamlit as st
 
 from regulation_agent.app import Question, approve, ask, register
+from regulation_agent.register_catalog import read_catalog
 
 
 @st.cache_resource
-def demo_database():
-    directory = TemporaryDirectory(prefix="regulation-demo-")
-    os.environ["REGULATION_DB"] = str(Path(directory.name) / "demo.sqlite3")
-    content = "제1조(출장 신청) 출장자는 출발 7일 전까지 출장 신청서를 제출한다."
-    document = {
-        "doc_id": "demo-travel", "version_id": "demo-v1", "title": "모의 출장 규정",
-        "revision_date": "2025-01-01", "effective_date": "2025-01-01",
-        "source_file": "모의 출장 규정",
-    }
-    register({"document": document, "chunks": [{
-        "chunk_id": "demo-travel/demo-v1/제1조", "content": content,
-        "metadata": {"article_no": "제1조", "heading": "출장 신청"},
-        "blocks": [{"source": {"paragraph": 1}}],
-    }]})
-    approve("demo-travel", "demo-v1", date(2025, 1, 1))
-    return directory
+def bundled_database():
+    directory = TemporaryDirectory(prefix="regulation-app-")
+    path = str(Path(directory.name) / "regulations.sqlite3")
+    catalog = Path(__file__).resolve().parent / "regulations" / "catalog.json"
+    manifests = read_catalog(catalog)
+    os.environ["REGULATION_DB"] = path
+    for manifest in manifests:
+        register(manifest)
+        doc = manifest["document"]
+        if doc["effective_date"]:
+            approve(doc["doc_id"], doc["version_id"], date.fromisoformat(doc["effective_date"]))
+    return directory, path
 
 
 st.set_page_config(page_title="해외사무소 규정 검색", page_icon="🔎")
 st.title("해외사무소 규정 검색")
 
-# Demo mode is the default for hosting. Set an existing database path for internal use.
+# An existing deployment database takes precedence over the bundled sources.
 configured_db = os.getenv("INTERNAL_REGULATION_DB")
 if configured_db:
     if not Path(configured_db).is_file():
@@ -41,11 +38,12 @@ if configured_db:
         st.stop()
     os.environ["REGULATION_DB"] = configured_db
 else:
-    demo_database()
-    st.info("모의 출장 규정으로 검색할 수 있습니다. 예시 질문은 ‘출장 신청은 언제까지 해야 하나요?’입니다.")
+    _, database_path = bundled_database()
+    os.environ["REGULATION_DB"] = database_path
+    st.caption("시행일이 확인된 규정을 기준일에 맞춰 검색합니다.")
 
 groq_ready = bool(os.getenv("GROQ_API_KEY") and os.getenv("GROQ_MODEL"))
-groq_enabled = groq_ready and (not configured_db or os.getenv("ALLOW_INTERNAL_GROQ") == "1")
+groq_enabled = groq_ready and os.getenv("ALLOW_INTERNAL_GROQ") == "1"
 with st.form("question-form"):
     question = st.text_area("규정 질문", max_chars=1000)
     as_of = st.date_input("기준일", value=datetime.now(ZoneInfo("Asia/Seoul")).date())

@@ -7,21 +7,25 @@ from regulation_agent.app import register
 from regulation_ingest.ingest import ingest
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("catalog", type=Path)
-    args = parser.parse_args()
-    directory = args.catalog.resolve().parent
-    entries = json.loads(args.catalog.read_text(encoding="utf-8"))
+def read_catalog(catalog):
+    directory = catalog.resolve().parent
+    entries = json.loads(catalog.read_text(encoding="utf-8"))
     manifests = []
     for entry in entries:
         source = (directory / entry["source"]).resolve()
         if source.parent != directory:
-            parser.error("Source must be in the catalog directory")
+            raise ValueError("Source must be in the catalog directory")
         options = {key: value for key, value in entry.items() if key != "source"}
         manifests.append(ingest(source, **options))
 
-    for manifest in manifests:
+    return manifests
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("catalog", type=Path)
+    args = parser.parse_args()
+    for manifest in read_catalog(args.catalog):
         register(manifest)
         document = manifest["document"]
         print(json.dumps({
