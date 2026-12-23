@@ -97,7 +97,7 @@ if submitted:
         if result["sources"]:
             st.subheader("근거 규정")
         for source in result["sources"]:
-            label = " · ".join(filter(None, [source["title"], source["article_no"]]))
+            label = " · ".join(filter(None, [source["title"], source["article_no"], source.get("paragraph")]))
             with st.expander(label):
                 st.caption(f"시행일 {source['effective_date']}")
                 if source["page_start"]:
