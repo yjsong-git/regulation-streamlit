@@ -1,13 +1,17 @@
 """Question interface for the regulation search service."""
 from datetime import date, datetime, timezone
 from email.utils import parsedate_to_datetime
+from hmac import compare_digest
 from html import escape
+import json
 from math import ceil
 import os
 from pathlib import Path
 import re
+import sqlite3
 from tempfile import TemporaryDirectory
 from time import monotonic
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 from zipfile import BadZipFile
 from xml.etree.ElementTree import ParseError
@@ -18,6 +22,7 @@ from fastapi import HTTPException
 import streamlit as st
 
 from regulation_agent.app import STOP, Question, approve, ask, compact, document_inventory, register, use_database
+from regulation_agent.feedback import feedback_report, save_feedback
 from regulation_agent.register_catalog import read_catalog
 from regulation_agent.session_upload import MAX_SESSION_UPLOADS, SessionRegulations
 
@@ -206,6 +211,7 @@ with st.form("question-form"):
     submitted = st.form_submit_button("답변 보기", type="primary", disabled=bool(remaining))
 
 if submitted:
+    st.session_state.pop("rated_answer", None)
     if quota["until"] > monotonic():
         st.session_state["show_quota_dialog"] = True
         st.rerun()
@@ -226,33 +232,56 @@ if submitted:
                 st.warning(f"{exc.detail} 근거 패널에서 검색된 원문을 확인할 수 있습니다.")
                 result = ask(Question(question=question, as_of=as_of))
 
-        answer_panel, sources_panel = st.columns(2, gap="large")
-        with answer_panel:
-            st.subheader("답변")
-            if result.get("model"):
-                st.caption(f"Groq 응답 모델 · {result['model']}")
-            elif result.get("requested_model"):
-                st.caption(f"Groq 요청 모델 · {result['requested_model']} (응답 모델 ID 미제공)")
-            if result["answer"]:
-                st.text(result["answer"])
-            else:
-                source = result["sources"][0]
-                st.caption("검색 순위가 가장 높은 규정의 원문 발췌")
-                st.html(highlighted_excerpt(source, question))
+        st.session_state["rated_answer"] = (uuid4().hex, question, result)
+
+if current_answer := st.session_state.get("rated_answer"):
+    answer_id, answered_question, result = current_answer
+    displayed_answer = result["answer"] or result["sources"][0]["excerpt"]
+    answer_panel, sources_panel = st.columns(2, gap="large")
+    with answer_panel:
+        st.subheader("답변")
+        if result.get("model"):
+            st.caption(f"Groq 응답 모델 · {result['model']}")
+        elif result.get("requested_model"):
+            st.caption(f"Groq 요청 모델 · {result['requested_model']} (응답 모델 ID 미제공)")
+        if result["answer"]:
+            st.text(result["answer"])
+        else:
+            source = result["sources"][0]
+            st.caption("검색 순위가 가장 높은 규정의 원문 발췌")
+            st.html(highlighted_excerpt(source, answered_question))
+            if source["excerpt_truncated"]:
+                st.caption("조건과 예외는 근거 규정 패널에서 원문을 확인하세요.")
+    with sources_panel:
+        if result["sources"]:
+            st.subheader("근거 규정")
+        for source in result["sources"]:
+            label = " · ".join(filter(None, [source["title"], source["article_no"], source.get("paragraph")]))
+            with st.expander(label):
+                st.caption(f"시행일 {source['effective_date']}")
+                if source["page_start"]:
+                    st.caption(f"PDF {source['page_start']}–{source['page_end']}페이지")
+                st.html(highlighted_excerpt(source, answered_question))
                 if source["excerpt_truncated"]:
-                    st.caption("조건과 예외는 근거 규정 패널에서 원문을 확인하세요.")
-        with sources_panel:
-            if result["sources"]:
-                st.subheader("근거 규정")
-            for source in result["sources"]:
-                label = " · ".join(filter(None, [source["title"], source["article_no"], source.get("paragraph")]))
-                with st.expander(label):
-                    st.caption(f"시행일 {source['effective_date']}")
-                    if source["page_start"]:
-                        st.caption(f"PDF {source['page_start']}–{source['page_end']}페이지")
-                    st.html(highlighted_excerpt(source, question))
-                    if source["excerpt_truncated"]:
-                        st.caption("이 발췌문은 원문 일부입니다.")
+                    st.caption("이 발췌문은 원문 일부입니다.")
+
+    with answer_panel:
+        st.caption("이 답변이 도움이 되었나요? 👎를 누르면 질문과 답변이 개선 검토용으로 저장됩니다.")
+        if st.session_state.get("saved_feedback") == answer_id:
+            st.success("평가를 저장했습니다.")
+        else:
+            positive, negative = st.columns(2)
+            up = positive.button("👍 만족", key=f"up-{answer_id}")
+            down = negative.button("👎 불만족", key=f"down-{answer_id}")
+            if up or down:
+                try:
+                    save_feedback(answer_id, "up" if up else "down",
+                                  answered_question, displayed_answer, result)
+                except sqlite3.Error:
+                    st.error("평가를 저장할 수 없습니다. 잠시 뒤 다시 시도해 주세요.")
+                else:
+                    st.session_state["saved_feedback"] = answer_id
+                    st.rerun()
 
 
 with st.expander("참고 규정 및 시행일", expanded=True):
@@ -283,6 +312,7 @@ with st.expander("최신 규정 업로드"):
     if session_index and st.button("세션 업로드 모두 지우기"):
         st.session_state.pop("session_index").close()
         st.session_state.pop("groq-with-upload", None)
+        st.session_state.pop("rated_answer", None)
         st.rerun()
     if add_document:
         if not uploaded:
@@ -299,8 +329,22 @@ with st.expander("최신 규정 업로드"):
                 st.error(f"등록하지 못했습니다. {exc}")
             else:
                 st.session_state["session_index"] = index
+                st.session_state.pop("rated_answer", None)
                 st.session_state["upload_message"] = (f"{title} · {count}개 청크 등록", warnings)
                 st.rerun()
+
+
+if admin_password := os.getenv("FEEDBACK_ADMIN_PASSWORD"):
+    with st.expander("답변 평가 관리"):
+        password = st.text_input("관리자 비밀번호", type="password", key="feedback-admin-password")
+        if password and compare_digest(password.encode(), admin_password.encode()):
+            report = feedback_report()
+            st.write(f"만족 {report['counts']['up']}건 · 불만족 {report['counts']['down']}건")
+            st.download_button("불만족 평가 및 집계 다운로드",
+                               data=json.dumps(report, ensure_ascii=False, indent=2),
+                               file_name="regulation-feedback.json", mime="application/json")
+        elif password:
+            st.error("관리자 비밀번호를 확인하세요.")
 
 
 st.divider()

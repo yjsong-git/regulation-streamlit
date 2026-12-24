@@ -53,3 +53,11 @@ python -m regulation_agent.register_catalog regulations/catalog.json
 한 파일은 최대 10MB이며 세션당 최대 5개를 추가할 수 있습니다. 기존 SQLite 인덱스는 첫 업로드 때만 세션의 임시 디렉터리로 복사합니다. 원본 파일은 전처리 직후 제거하며 검색 인덱스는 다른 세션이나 GitHub와 공유하지 않습니다. **세션 업로드 모두 지우기**로 인덱스를 즉시 제거할 수 있습니다. 재접속으로 새 세션이 시작되면 재등록합니다.
 
 업로드가 있는 세션에서 Groq은 기본으로 꺼집니다. 선택하면 질문과 검색된 규정 발췌문이 Groq에 전달됩니다.
+
+## 답변 만족도 관리
+
+답변당 한 번 만족 또는 불만족을 저장합니다. 불만족에는 질문, 실제 표시 답변, 기준일, 모델, 근거 ID를 기록합니다. 만족 건에는 질문과 답변을 기록하지 않습니다.
+
+관리자만 결과를 내려받도록 Streamlit Secrets에 충분히 긴 무작위 `FEEDBACK_ADMIN_PASSWORD`를 지정합니다. 앱의 **답변 평가 관리**에서 비밀번호를 입력하면 집계와 불만족 사례를 JSON으로 내려받을 수 있습니다. 관리자 셸에서는 `python -m regulation_agent.feedback`로 같은 보고서를 확인합니다.
+
+기본 파일은 `regulation-feedback.sqlite3`입니다. 서버가 읽고 쓸 수 있는 영구 볼륨이 있다면 `REGULATION_FEEDBACK_DB`에 파일 경로를 지정합니다. Streamlit Community Cloud의 로컬 파일은 재배포나 환경 교체 시 보존이 보장되지 않으므로 보고서를 정기적으로 내려받습니다. DB와 보고서는 개인정보 또는 내부 정보를 포함할 수 있으므로 저장소에 커밋하지 않습니다.

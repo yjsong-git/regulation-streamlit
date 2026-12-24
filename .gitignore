@@ -9,3 +9,5 @@ __pycache__/
 *.pdf
 *.chunks.json
 attachments/
+
+regulation-feedback.json
