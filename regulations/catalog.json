@@ -2,37 +2,33 @@
   {
     "source": "해외사무소 설치·운영규정(2026년도 06월 22일 개정).hwpx",
     "doc_id": "overseas-installation",
-    "kind": "regulation",
-    "date_note": "파일명 개정일 2026-06-22 · 외교부장관 승인일 확인 필요"
+    "kind": "regulation"
   },
   {
     "source": "해외사무소 운영규정 시행세칙(2026년도 06월 02일 개정).hwpx",
     "doc_id": "overseas-rules",
-    "kind": "regulation",
-    "effective_date": "2026-06-02"
+    "kind": "regulation"
   },
   {
     "source": "해외사무소 운영 예산 집행 및 회계처리 지침(2025년 1월 7일 개정).hwpx",
     "doc_id": "overseas-accounting",
-    "kind": "regulation",
-    "effective_date": "2025-01-07"
+    "kind": "regulation"
   },
   {
     "source": "해외사무소 현지직원 운용에 관한 지침(2026년도 12월 09일 개정).hwpx",
     "doc_id": "overseas-local-staff",
-    "kind": "regulation",
-    "effective_date": "2026-12-09"
+    "kind": "regulation"
   },
   {
     "source": "해외사무소 공용차량 관리지침(2025년 1월 6일 제명개정).hwpx",
     "doc_id": "overseas-vehicles",
-    "kind": "regulation",
-    "effective_date": "2025-01-06"
+    "kind": "regulation"
   },
   {
     "source": "해외사무소 운영지원 매뉴얼.pdf",
     "doc_id": "overseas-manual",
     "kind": "manual",
-    "date_note": "표지 표기 2025년 1월 · 시행일 미기재"
+    "effective_date": "2025-01-01",
+    "date_note": "사용자 지정 · 표지 표기 2025년 1월"
   }
 ]

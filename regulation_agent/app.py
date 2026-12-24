@@ -178,6 +178,10 @@ def search(question, as_of, doc_id=None):
             }))
     candidates.sort(key=lambda pair: (-pair[0], pair[1]["chunk_id"]))
     if direct_cash_limit:
+        # Prefer a governing article over a manual that quotes or summarizes it.
+        governing = [pair for pair in candidates if pair[1]["article_no"]]
+        if governing:
+            candidates = governing
         # Prefer provisions that specify how the exception is authorized.
         candidates_with_approval = [pair for pair in candidates if pair[1]["specifies_approval"]]
         if candidates_with_approval:

@@ -1,5 +1,6 @@
 """Temporary search indexes for a single Streamlit session."""
 from contextlib import closing
+from datetime import date
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
@@ -21,7 +22,7 @@ class SessionRegulations:
             with closing(sqlite3.connect(self.path)) as local:
                 base.backup(local)
 
-    def add(self, filename, contents, effective_date, kind, existing_id=None):
+    def add(self, filename, contents, revision_date, kind, existing_id=None):
         if self.count >= MAX_SESSION_UPLOADS:
             raise ValueError("세션당 규정은 최대 5개까지 추가할 수 있습니다.")
         if len(contents) > MAX_FILE_BYTES:
@@ -34,9 +35,13 @@ class SessionRegulations:
             source = Path(staging) / name
             source.write_bytes(contents)
             manifest = ingest(source, doc_id=existing_id or f"session-{uuid4().hex}",
-                              kind=kind, effective_date=effective_date.isoformat())
+                              kind=kind, revision_date=revision_date.isoformat() if revision_date else None)
         document = manifest["document"]
-        document["date_note"] = "세션 업로드 · 사용자가 입력한 시행일"
+        if not document["revision_date"]:
+            raise ValueError("파일명에서 개정일을 확인할 수 없습니다. 개정일을 입력하세요.")
+        effective_date = date.fromisoformat(document["revision_date"])
+        document["effective_date"] = effective_date.isoformat()
+        document["date_note"] = "세션 업로드 · 개정일을 앱의 검색 적용일로 사용"
 
         with use_database(self.path), closing(database()) as db:
             if existing_id:

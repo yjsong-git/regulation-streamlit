@@ -17,6 +17,10 @@ def read_catalog(catalog):
             raise ValueError("Source must be in the catalog directory")
         options = {key: value for key, value in entry.items() if key not in {"source", "date_note"}}
         manifest = ingest(source, **options)
+        document = manifest["document"]
+        if not document["effective_date"] and document["revision_date"]:
+            document["effective_date"] = document["revision_date"]
+            document["date_note"] = "개정일을 앱의 검색 적용일로 사용"
         if entry.get("date_note"):
             manifest["document"]["date_note"] = entry["date_note"]
         manifests.append(manifest)

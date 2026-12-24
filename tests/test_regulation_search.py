@@ -34,6 +34,9 @@ class RegulationSearchTests(unittest.TestCase):
                     self.assertIn("본부 해외사무소운영담당부서의 승인", source["excerpt"])
                     self.assertFalse(source["excerpt_truncated"])
 
-            self.assertFalse(search("현금 보관 한도", date(2025, 1, 6)))
+            self.assertFalse(search("현금 보관 한도", date(2024, 12, 31)))
+            self.assertFalse(search("현금 보관 한도", date(2025, 1, 6), doc_id="overseas-accounting"))
+            self.assertEqual(search("현금 보관 한도", date(2025, 1, 6))[0]["doc_id"],
+                             "overseas-manual")
             self.assertTrue(search("공용차량 운행일지 작성 방식", today))
             self.assertEqual(search("제9조의 2", today)[0]["article_no"], "제9조의2")

@@ -100,7 +100,7 @@ if configured_db:
     database_path = configured_db
 else:
     _, database_path = bundled_database()
-    st.caption("시행일이 확인된 규정을 기준일에 맞춰 검색합니다.")
+    st.caption("앱에서는 규정의 개정일을 검색 적용일로 사용합니다.")
 
 missing = [name for name in ("GROQ_API_KEY", "GROQ_MODEL") if not os.getenv(name, "").strip()]
 if os.getenv("ALLOW_INTERNAL_GROQ", "").strip() != "1":
@@ -200,7 +200,7 @@ with st.expander("최신 규정 업로드"):
                                    format_func=lambda key: f"개정본 · {titles[key]}" if key else "새 문서 추가")
         kind = st.radio("문서 종류", ["regulation", "manual"], horizontal=True,
                         format_func=lambda value: "규정·지침" if value == "regulation" else "매뉴얼")
-        effective = st.date_input("원문에서 확인한 시행일", value=None, min_value=date(1900, 1, 1),
+        revision = st.date_input("개정일 (비워 두면 파일명에서 확인)", value=None, min_value=date(1900, 1, 1),
                                   max_value=date(2100, 12, 31))
         add_document = st.form_submit_button("세션에 등록", disabled=upload_count >= MAX_SESSION_UPLOADS)
     st.caption(f"이 세션에 등록한 문서 {upload_count}/{MAX_SESSION_UPLOADS}")
@@ -209,14 +209,14 @@ with st.expander("최신 규정 업로드"):
         st.session_state.pop("groq-with-upload", None)
         st.rerun()
     if add_document:
-        if not uploaded or not effective:
-            st.warning("규정 파일과 시행일을 입력하세요.")
+        if not uploaded:
+            st.warning("규정 파일을 선택하세요.")
         else:
             index = session_index or SessionRegulations(database_path)
             try:
                 with st.spinner("문서를 전처리하고 있습니다."):
                     title, count, warnings = index.add(
-                        uploaded.name, uploaded.getbuffer(), effective, kind, replacement)
+                        uploaded.name, uploaded.getbuffer(), revision, kind, replacement)
             except (ValueError, OSError, RuntimeError, BadZipFile, ParseError, DefusedXmlException) as exc:
                 if not session_index:
                     index.close()
