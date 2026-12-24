@@ -162,6 +162,11 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 st.title(TITLE)
+st.caption(
+    "해외사무소 운영(예산집행 및 회계정산, 현지직원 운용, 공용차량 관리)에 관한 "
+    "Q&A 에이전트 개념검증(PoC) 및 시범 테스트 중입니다. "
+    "자연어로 질문하고, 규정에 근거한 답변을 받아보세요."
+)
 
 # An existing deployment database takes precedence over the bundled sources.
 configured_db = os.getenv("INTERNAL_REGULATION_DB")
@@ -172,7 +177,6 @@ if configured_db:
     database_path = configured_db
 else:
     _, database_path = bundled_database()
-    st.caption("앱에서는 규정의 개정일을 검색 적용일로 사용합니다.")
 
 missing = [name for name in ("GROQ_API_KEY", "GROQ_MODEL") if not os.getenv(name, "").strip()]
 if os.getenv("ALLOW_INTERNAL_GROQ", "").strip() != "1":
