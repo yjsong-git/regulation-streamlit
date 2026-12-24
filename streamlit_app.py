@@ -1,9 +1,11 @@
 """Question interface for the regulation search service."""
 from datetime import date, datetime, timezone
 from email.utils import parsedate_to_datetime
+from html import escape
 from math import ceil
 import os
 from pathlib import Path
+import re
 from tempfile import TemporaryDirectory
 from time import monotonic
 from zoneinfo import ZoneInfo
@@ -15,7 +17,7 @@ from defusedxml.common import DefusedXmlException
 from fastapi import HTTPException
 import streamlit as st
 
-from regulation_agent.app import Question, approve, ask, document_inventory, register, use_database
+from regulation_agent.app import STOP, Question, approve, ask, compact, document_inventory, register, use_database
 from regulation_agent.register_catalog import read_catalog
 from regulation_agent.session_upload import MAX_SESSION_UPLOADS, SessionRegulations
 
@@ -58,6 +60,31 @@ def show_quota_dialog():
     st.write("현재 새 질문을 받을 수 없습니다. 사용 한도가 회복된 뒤 다시 시도해 주세요.")
     if st.button("확인", key="quota-dialog-confirm"):
         st.rerun()
+
+
+def highlighted_excerpt(source, question):
+    excerpt = source["excerpt"]
+    if source.get("paragraph"):
+        # Keep the whole selected provision, including any exception or condition.
+        highlighted = f"<strong><u>{escape(excerpt)}</u></strong>"
+    else:
+        segments = re.split(r"((?<=[다요함됨]\.)[ \t]+|\n)", excerpt)
+        terms = {
+            re.sub(r"(?:에서|에게|의|은|는|이|가|을|를|에)$", "", word) if len(word) >= 3 else word
+            for word in re.findall(r"[가-힣a-zA-Z0-9]+", question.lower()) if word not in STOP
+        }
+        terms = {word for word in terms if len(word) >= 2}
+        scores = [sum(len(word) for word in terms if word in compact(segment)) for segment in segments]
+        best = max(range(len(segments)), key=scores.__getitem__)
+        # Preserve original whitespace by locating the selected text span in the excerpt.
+        winner = segments[best].strip()
+        if scores[best] and winner:
+            offset = sum(map(len, segments[:best])) + len(segments[best]) - len(segments[best].lstrip())
+            highlighted = (escape(excerpt[:offset]) + f"<strong><u>{escape(winner)}</u></strong>"
+                           + escape(excerpt[offset + len(winner):]))
+        else:
+            highlighted = escape(excerpt)
+    return '<div style="white-space: pre-wrap; overflow-wrap: anywhere;">' + highlighted + '</div>'
 
 
 TITLE = "해외사무소 총무(운영 업무) 지원 에이전트"
@@ -135,7 +162,7 @@ if submitted:
             else:
                 source = result["sources"][0]
                 st.caption("검색 순위가 가장 높은 규정의 원문 발췌")
-                st.text(source["excerpt"])
+                st.html(highlighted_excerpt(source, question))
                 if source["excerpt_truncated"]:
                     st.caption("조건과 예외는 근거 규정 패널에서 원문을 확인하세요.")
         with sources_panel:
@@ -147,13 +174,13 @@ if submitted:
                     st.caption(f"시행일 {source['effective_date']}")
                     if source["page_start"]:
                         st.caption(f"PDF {source['page_start']}–{source['page_end']}페이지")
-                    st.text(source["excerpt"])
+                    st.html(highlighted_excerpt(source, question))
                     if source["excerpt_truncated"]:
                         st.caption("이 발췌문은 원문 일부입니다.")
 
 
 with st.expander("참고 규정 및 시행일", expanded=True):
-    st.caption(f"조회 기준일 {as_of.isoformat()}")
+    st.caption(f"조회 기준일 {as_of.isoformat()} · 검토 대기 문서는 검색과 답변에 사용하지 않습니다.")
     with use_database(search_path):
         inventory = document_inventory(as_of, include_ids=True)
     titles = {row["doc_id"]: row["문서명"] for row in inventory}
