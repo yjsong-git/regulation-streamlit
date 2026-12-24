@@ -76,7 +76,8 @@ def document_inventory(as_of):
         else:
             status = "검색에 사용"
             active_documents.add(row["doc_id"])
-        inventory.append({"문서명": document["title"], "시행일": effective or "미확인", "상태": status})
+        inventory.append({"문서명": document["title"], "시행일": effective or "미확인",
+                          "상태": status, "날짜 확인 근거": document.get("date_note", "")})
     return inventory
 
 

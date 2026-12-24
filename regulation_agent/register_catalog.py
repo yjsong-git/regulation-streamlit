@@ -15,8 +15,11 @@ def read_catalog(catalog):
         source = (directory / entry["source"]).resolve()
         if source.parent != directory:
             raise ValueError("Source must be in the catalog directory")
-        options = {key: value for key, value in entry.items() if key != "source"}
-        manifests.append(ingest(source, **options))
+        options = {key: value for key, value in entry.items() if key not in {"source", "date_note"}}
+        manifest = ingest(source, **options)
+        if entry.get("date_note"):
+            manifest["document"]["date_note"] = entry["date_note"]
+        manifests.append(manifest)
 
     return manifests
 

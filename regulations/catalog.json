@@ -2,7 +2,8 @@
   {
     "source": "해외사무소 설치·운영규정(2026년도 06월 22일 개정).hwpx",
     "doc_id": "overseas-installation",
-    "kind": "regulation"
+    "kind": "regulation",
+    "date_note": "파일명 개정일 2026-06-22 · 외교부장관 승인일 확인 필요"
   },
   {
     "source": "해외사무소 운영규정 시행세칙(2026년도 06월 02일 개정).hwpx",
@@ -31,6 +32,7 @@
   {
     "source": "해외사무소 운영지원 매뉴얼.pdf",
     "doc_id": "overseas-manual",
-    "kind": "manual"
+    "kind": "manual",
+    "date_note": "표지 표기 2025년 1월 · 시행일 미기재"
   }
 ]

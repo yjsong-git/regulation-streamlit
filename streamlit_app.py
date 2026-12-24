@@ -48,14 +48,6 @@ if os.getenv("ALLOW_INTERNAL_GROQ", "").strip() != "1":
     missing.append('ALLOW_INTERNAL_GROQ = "1"')
 groq_enabled = not missing
 inventory_panel = st.container()
-with st.expander("Groq 답변 생성 도움말"):
-    st.write("Groq 답변을 선택하면 질문과 검색된 규정 발췌문이 Groq에 전송됩니다.")
-    if missing:
-        st.write("Streamlit 앱 관리자의 Settings → Secrets에 다음 설정이 필요합니다.")
-        st.code("\n".join(missing), language=None)
-    else:
-        st.caption(f"설정된 모델 {os.environ['GROQ_MODEL']}")
-
 with st.form("question-form"):
     question = st.text_area("규정 질문", max_chars=1000)
     as_of = st.date_input("기준일", value=datetime.now(ZoneInfo("Asia/Seoul")).date())
@@ -105,3 +97,11 @@ if submitted:
                 st.text(source["excerpt"])
                 if source["excerpt_truncated"]:
                     st.caption("이 발췌문은 원문 일부입니다.")
+
+
+st.divider()
+st.caption("Groq 답변 생성 · 선택하면 질문과 검색된 규정 발췌문을 Groq에 전송합니다.")
+if missing:
+    st.caption("앱 관리자 설정의 Secrets에서 다음 항목을 확인하세요. " + ", ".join(missing))
+else:
+    st.caption(f"설정된 모델 {os.environ['GROQ_MODEL']}")
