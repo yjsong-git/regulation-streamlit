@@ -235,7 +235,9 @@ def ask(request: Question):
             raise HTTPException(504, "Groq 응답 시간이 초과됐습니다.") from None
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 429:
-                raise HTTPException(429, "Groq 호출 한도에 도달했습니다.") from None
+                retry_after = exc.response.headers.get("retry-after")
+                headers = {"Retry-After": retry_after} if retry_after else None
+                raise HTTPException(429, "Groq 호출 한도에 도달했습니다.", headers=headers) from None
             raise HTTPException(502, "Groq 요청을 처리하지 못했습니다.") from None
         except (httpx.RequestError, ValueError, KeyError, IndexError, TypeError):
             raise HTTPException(502, "Groq 응답을 확인하지 못했습니다.") from None
