@@ -88,7 +88,79 @@ def highlighted_excerpt(source, question):
 
 
 TITLE = "해외사무소 총무(운영 업무) 지원 에이전트"
-st.set_page_config(page_title=TITLE, page_icon="🔎", layout="wide")
+st.set_page_config(
+    page_title="해외사무소 운영규정 검색",
+    page_icon="📘",
+    layout="centered",
+)
+
+st.markdown("""
+<style>
+    @import url('https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css');
+
+    #MainMenu, footer, header[data-testid="stHeader"],
+    [data-testid="stDecoration"], [data-testid="stAppDeployButton"] {
+        visibility: hidden;
+    }
+
+    .block-container {
+        padding-top: 2rem;
+        padding-bottom: 3rem;
+        max-width: 820px;
+    }
+
+    html, body, [data-testid="stAppViewContainer"], [class*="css"],
+    .stTextArea textarea, .stTextInput input, .stButton button,
+    .stFormSubmitButton button {
+        font-family: 'Pretendard', -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+
+    .stTextInput > div > div > input,
+    .stTextArea textarea, .stChatInput > div {
+        border-radius: 12px !important;
+        border: 1px solid #CBD5E1 !important;
+        box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+    }
+
+    .stButton button, .stFormSubmitButton button {
+        border-radius: 12px;
+    }
+
+    .reg-card {
+        background: #FFFFFF;
+        border: 1px solid #E2E8F0;
+        border-left: 4px solid #004B87;
+        border-radius: 10px;
+        padding: 16px 20px;
+        margin-bottom: 12px;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
+    }
+
+    .reg-title {
+        font-size: 1rem;
+        font-weight: 700;
+        color: #0F172A;
+        margin-bottom: 6px;
+    }
+
+    .reg-meta {
+        font-size: 0.8rem;
+        color: #64748B;
+        margin-bottom: 8px;
+    }
+
+    .reg-badge {
+        display: inline-block;
+        background: #E0F2FE;
+        color: #0369A1;
+        font-size: 0.75rem;
+        font-weight: 600;
+        padding: 2px 8px;
+        border-radius: 999px;
+        margin-right: 6px;
+    }
+</style>
+""", unsafe_allow_html=True)
 st.title(TITLE)
 
 # An existing deployment database takes precedence over the bundled sources.
