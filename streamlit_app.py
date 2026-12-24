@@ -7,12 +7,17 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
 from zoneinfo import ZoneInfo
+from zipfile import BadZipFile
+from xml.etree.ElementTree import ParseError
+
+from defusedxml.common import DefusedXmlException
 
 from fastapi import HTTPException
 import streamlit as st
 
-from regulation_agent.app import Question, approve, ask, document_inventory, register
+from regulation_agent.app import Question, approve, ask, document_inventory, register, use_database
 from regulation_agent.register_catalog import read_catalog
+from regulation_agent.session_upload import MAX_SESSION_UPLOADS, SessionRegulations
 
 
 @st.cache_resource
@@ -21,12 +26,12 @@ def bundled_database():
     path = str(Path(directory.name) / "regulations.sqlite3")
     catalog = Path(__file__).resolve().parent / "regulations" / "catalog.json"
     manifests = read_catalog(catalog)
-    os.environ["REGULATION_DB"] = path
-    for manifest in manifests:
-        register(manifest)
-        doc = manifest["document"]
-        if doc["effective_date"]:
-            approve(doc["doc_id"], doc["version_id"], date.fromisoformat(doc["effective_date"]))
+    with use_database(path):
+        for manifest in manifests:
+            register(manifest)
+            doc = manifest["document"]
+            if doc["effective_date"]:
+                approve(doc["doc_id"], doc["version_id"], date.fromisoformat(doc["effective_date"]))
     return directory, path
 
 
@@ -56,7 +61,7 @@ def show_quota_dialog():
 
 
 TITLE = "해외사무소 총무(운영 업무) 지원 에이전트"
-st.set_page_config(page_title=TITLE, page_icon="🔎")
+st.set_page_config(page_title=TITLE, page_icon="🔎", layout="wide")
 st.title(TITLE)
 
 # An existing deployment database takes precedence over the bundled sources.
@@ -65,17 +70,19 @@ if configured_db:
     if not Path(configured_db).is_file():
         st.error("규정 데이터베이스를 찾을 수 없습니다.")
         st.stop()
-    os.environ["REGULATION_DB"] = configured_db
+    database_path = configured_db
 else:
     _, database_path = bundled_database()
-    os.environ["REGULATION_DB"] = database_path
     st.caption("시행일이 확인된 규정을 기준일에 맞춰 검색합니다.")
 
 missing = [name for name in ("GROQ_API_KEY", "GROQ_MODEL") if not os.getenv(name, "").strip()]
 if os.getenv("ALLOW_INTERNAL_GROQ", "").strip() != "1":
     missing.append('ALLOW_INTERNAL_GROQ = "1"')
 groq_enabled = not missing
-inventory_panel = st.container()
+session_index = st.session_state.get("session_index")
+search_path = session_index.path if session_index else database_path
+today = datetime.now(ZoneInfo("Asia/Seoul")).date()
+
 quota = groq_cooldown()
 remaining = max(0, ceil(quota["until"] - monotonic()))
 if remaining:
@@ -85,15 +92,15 @@ if st.session_state.pop("show_quota_dialog", False):
     show_quota_dialog()
 with st.form("question-form"):
     question = st.text_area("규정 질문", max_chars=1000, disabled=bool(remaining))
-    as_of = st.date_input("기준일", value=datetime.now(ZoneInfo("Asia/Seoul")).date())
-    use_groq = st.checkbox("Groq으로 답변 생성", value=groq_enabled, disabled=not groq_enabled)
+    as_of = st.date_input("기준일", value=today)
+    use_groq = st.checkbox("Groq으로 답변 생성", value=groq_enabled and not session_index,
+                           disabled=not groq_enabled,
+                           key="groq-with-upload" if session_index else "groq-bundled")
+    if session_index:
+        st.caption("세션 업로드 규정이 적용됩니다. Groq을 선택하면 질문과 검색된 발췌문이 외부로 전송됩니다.")
     if missing:
         st.caption("Groq 사용에 필요한 설정 · " + ", ".join(missing))
     submitted = st.form_submit_button("답변 보기", type="primary", disabled=bool(remaining))
-
-with inventory_panel.expander("참고 규정 및 시행일", expanded=True):
-    st.caption(f"조회 기준일 {as_of.isoformat()}")
-    st.dataframe(document_inventory(as_of), hide_index=True)
 
 if submitted:
     if quota["until"] > monotonic():
@@ -102,7 +109,7 @@ if submitted:
     if len(question.strip()) < 2:
         st.warning("질문을 두 글자 이상 입력하세요.")
     else:
-        with st.spinner("규정 근거를 확인하고 있습니다."):
+        with st.spinner("규정 근거를 확인하고 있습니다."), use_database(search_path):
             request = Question(question=question, as_of=as_of,
                                mode="groq" if use_groq and groq_enabled else "search")
             try:
@@ -113,33 +120,84 @@ if submitted:
                     quota["until"] = max(quota["until"], monotonic() + delay)
                     st.session_state["show_quota_dialog"] = True
                     st.rerun()
-                st.warning(f"{exc.detail} 아래에서 검색된 원문을 확인할 수 있습니다.")
+                st.warning(f"{exc.detail} 근거 패널에서 검색된 원문을 확인할 수 있습니다.")
                 result = ask(Question(question=question, as_of=as_of))
 
-        st.subheader("답변")
-        if result.get("model"):
-            st.caption(f"Groq 응답 모델 · {result['model']}")
-        elif result.get("requested_model"):
-            st.caption(f"Groq 요청 모델 · {result['requested_model']} (응답 모델 ID 미제공)")
-        if result["answer"]:
-            st.text(result["answer"])
-        else:
-            source = result["sources"][0]
-            st.caption("검색 순위가 가장 높은 규정의 원문 발췌")
-            st.text(source["excerpt"])
-            if source["excerpt_truncated"]:
-                st.caption("조건과 예외는 아래 근거 규정에서 원문을 확인하세요.")
-        if result["sources"]:
-            st.subheader("근거 규정")
-        for source in result["sources"]:
-            label = " · ".join(filter(None, [source["title"], source["article_no"], source.get("paragraph")]))
-            with st.expander(label):
-                st.caption(f"시행일 {source['effective_date']}")
-                if source["page_start"]:
-                    st.caption(f"PDF {source['page_start']}–{source['page_end']}페이지")
+        answer_panel, sources_panel = st.columns(2, gap="large")
+        with answer_panel:
+            st.subheader("답변")
+            if result.get("model"):
+                st.caption(f"Groq 응답 모델 · {result['model']}")
+            elif result.get("requested_model"):
+                st.caption(f"Groq 요청 모델 · {result['requested_model']} (응답 모델 ID 미제공)")
+            if result["answer"]:
+                st.text(result["answer"])
+            else:
+                source = result["sources"][0]
+                st.caption("검색 순위가 가장 높은 규정의 원문 발췌")
                 st.text(source["excerpt"])
                 if source["excerpt_truncated"]:
-                    st.caption("이 발췌문은 원문 일부입니다.")
+                    st.caption("조건과 예외는 근거 규정 패널에서 원문을 확인하세요.")
+        with sources_panel:
+            if result["sources"]:
+                st.subheader("근거 규정")
+            for source in result["sources"]:
+                label = " · ".join(filter(None, [source["title"], source["article_no"], source.get("paragraph")]))
+                with st.expander(label):
+                    st.caption(f"시행일 {source['effective_date']}")
+                    if source["page_start"]:
+                        st.caption(f"PDF {source['page_start']}–{source['page_end']}페이지")
+                    st.text(source["excerpt"])
+                    if source["excerpt_truncated"]:
+                        st.caption("이 발췌문은 원문 일부입니다.")
+
+
+with st.expander("참고 규정 및 시행일", expanded=True):
+    st.caption(f"조회 기준일 {as_of.isoformat()}")
+    with use_database(search_path):
+        inventory = document_inventory(as_of, include_ids=True)
+    titles = {row["doc_id"]: row["문서명"] for row in inventory}
+    st.dataframe([{key: value for key, value in row.items() if key != "doc_id"}
+                  for row in inventory], hide_index=True)
+
+with st.expander("최신 규정 업로드"):
+    st.caption("이 세션에서만 적용됩니다. 한글 문서는 HWPX로 저장해 올려주세요. 스캔 PDF는 미리 OCR이 필요합니다.")
+    if message := st.session_state.pop("upload_message", None):
+        st.success(message[0])
+        for warning in message[1]:
+            st.warning(warning)
+    upload_count = session_index.count if session_index else 0
+    with st.form("upload-regulation", clear_on_submit=True):
+        uploaded = st.file_uploader("규정 파일 · 최대 10MB", type=["hwpx", "pdf"])
+        replacement = st.selectbox("적용 방식", [None, *titles],
+                                   format_func=lambda key: f"개정본 · {titles[key]}" if key else "새 문서 추가")
+        kind = st.radio("문서 종류", ["regulation", "manual"], horizontal=True,
+                        format_func=lambda value: "규정·지침" if value == "regulation" else "매뉴얼")
+        effective = st.date_input("원문에서 확인한 시행일", value=None, min_value=date(1900, 1, 1),
+                                  max_value=date(2100, 12, 31))
+        add_document = st.form_submit_button("세션에 등록", disabled=upload_count >= MAX_SESSION_UPLOADS)
+    st.caption(f"이 세션에 등록한 문서 {upload_count}/{MAX_SESSION_UPLOADS}")
+    if session_index and st.button("세션 업로드 모두 지우기"):
+        st.session_state.pop("session_index").close()
+        st.session_state.pop("groq-with-upload", None)
+        st.rerun()
+    if add_document:
+        if not uploaded or not effective:
+            st.warning("규정 파일과 시행일을 입력하세요.")
+        else:
+            index = session_index or SessionRegulations(database_path)
+            try:
+                with st.spinner("문서를 전처리하고 있습니다."):
+                    title, count, warnings = index.add(
+                        uploaded.name, uploaded.getbuffer(), effective, kind, replacement)
+            except (ValueError, OSError, RuntimeError, BadZipFile, ParseError, DefusedXmlException) as exc:
+                if not session_index:
+                    index.close()
+                st.error(f"등록하지 못했습니다. {exc}")
+            else:
+                st.session_state["session_index"] = index
+                st.session_state["upload_message"] = (f"{title} · {count}개 청크 등록", warnings)
+                st.rerun()
 
 
 st.divider()

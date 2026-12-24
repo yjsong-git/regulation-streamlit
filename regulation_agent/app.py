@@ -1,6 +1,7 @@
 """Local regulation search and optional Groq-backed answers."""
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from datetime import date, datetime
 import json
 import os
@@ -20,8 +21,20 @@ STOP = {"어떻게", "무엇인가요", "알려주세요", "있나요", "되나�
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 
 
+database_path_override = ContextVar("database_path_override", default=None)
+
+
+@contextmanager
+def use_database(path):
+    token = database_path_override.set(str(path))
+    try:
+        yield
+    finally:
+        database_path_override.reset(token)
+
+
 def database():
-    db = sqlite3.connect(os.environ.get("REGULATION_DB", "regulations.sqlite3"))
+    db = sqlite3.connect(database_path_override.get() or os.environ.get("REGULATION_DB", "regulations.sqlite3"))
     db.row_factory = sqlite3.Row
     db.execute("""CREATE TABLE IF NOT EXISTS versions (
         doc_id TEXT NOT NULL, version_id TEXT NOT NULL,
@@ -58,7 +71,7 @@ def compact(text):
     return re.sub(r"[^가-힣a-z0-9]", "", unicodedata.normalize("NFC", text).lower())
 
 
-def document_inventory(as_of):
+def document_inventory(as_of, *, include_ids=False):
     with closing(database()) as db:
         rows = db.execute("""SELECT doc_id, effective_date, approved, manifest
             FROM versions ORDER BY doc_id, effective_date DESC, version_id""").fetchall()
@@ -78,6 +91,8 @@ def document_inventory(as_of):
             active_documents.add(row["doc_id"])
         inventory.append({"문서명": document["title"], "시행일": effective or "미확인",
                           "상태": status, "날짜 확인 근거": document.get("date_note", "")})
+        if include_ids:
+            inventory[-1]["doc_id"] = row["doc_id"]
     return inventory
 
 
