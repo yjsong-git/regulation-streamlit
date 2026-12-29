@@ -250,12 +250,7 @@ def render_answer(answer_id, question, result):
             st.caption("관련 문장 발췌 · 세부 조건은 인용 원문에서 확인하세요.")
         st.text(displayed)
         for number, source in enumerate(result["sources"], 1):
-            locator = source.get("article_no") or (
-                f"PDF {source['page_start']}쪽" if source.get("page_start") else source["title"]
-            )
-            paragraph = source.get("paragraph")
-            label = f"근거 {number} · {locator}" + (f" {paragraph}" if paragraph else "")
-            if st.button(label, key=f"citation-{answer_id}-{number}"):
+            if st.button(source["title"], key=f"citation-{answer_id}-{number}"):
                 st.session_state.setdefault("selected_sources", {})[answer_id] = source
         st.caption("👎를 누르면 질문과 답변이 개선 검토용으로 저장됩니다.")
         saved = st.session_state.setdefault("saved_feedback_ids", set())
@@ -407,10 +402,22 @@ with thread:
                     st.markdown("**" + source["title"].replace("*", "\\*") + "**")
                     locator = " ".join(filter(None, [source["article_no"], source.get("paragraph")]))
                     if locator:
-                        st.caption(locator)
+                        st.caption(f"조항 · {locator}")
+                    elif source.get("reference_citations"):
+                        st.caption("FAQ에 기재된 관련 규정")
+                        st.text(source["reference_citations"])
                     st.caption(f"시행일 {source['effective_date']}")
-                    if source["page_start"]:
-                        st.caption(f"PDF {source['page_start']}–{source['page_end']}페이지")
+                    if start := source.get("page_start"):
+                        end = source.get("page_end") or start
+                        st.caption(f"문서 페이지 · PDF {start}쪽" if start == end else
+                                   f"문서 페이지 · PDF {start}–{end}쪽")
+                    elif source["source_file"].lower().endswith(".hwpx"):
+                        places = source.get("locations") or []
+                        if places and places[0].get("section_xml"):
+                            place = places[0]
+                            st.caption(f"HWPX 원문 위치 · {Path(place['section_xml']).stem} / 문단 {place['paragraph']}")
+                        else:
+                            st.caption("문서 페이지 · HWPX에서 확인할 수 없음")
                     st.html(highlighted_excerpt(source, question_text))
                     if source["excerpt_truncated"]:
                         st.caption("이 발췌문은 원문 일부입니다.")

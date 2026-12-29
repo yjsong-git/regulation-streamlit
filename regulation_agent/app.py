@@ -165,7 +165,7 @@ def active_versions(as_of, doc_id=None):
             AND (? IS NULL OR doc_id=?)) WHERE rank=1""", (as_of.isoformat(), doc_id, doc_id)).fetchall()
 
 
-def search(question, as_of, doc_id=None, *, expansion=()):
+def search(question, as_of, doc_id=None, *, expansion=(), faq_only=False):
     rows = active_versions(as_of, doc_id)
     question = unicodedata.normalize("NFC", question)
     articles = {f"제{int(m[1])}조" + (f"의{int(m[2])}" if m[2] else "")
@@ -190,6 +190,8 @@ def search(question, as_of, doc_id=None, *, expansion=()):
             if articles and article not in articles:
                 continue
             qa = meta.get("qa")
+            if faq_only and not qa:
+                continue
             original_heading = qa["question"] if qa else meta.get("heading", "")
             staff_topic = staff_position_heading(original_heading) if staff_topics and article else None
             if staff_topics and staff_topic not in staff_topics:
@@ -228,6 +230,7 @@ def search(question, as_of, doc_id=None, *, expansion=()):
                 "revision_date": doc["revision_date"], "effective_date": row["effective_date"],
                 "article_no": article, "paragraph": paragraph, "staff_position_topic": staff_topic,
                 "heading_matches": heading_hits,
+                "reference_question": qa["question"] if qa else None,
                 "reference_answer": qa["answer"] if qa else None,
                 "reference_citations": qa["references"] if qa else None,
                 "specifies_approval": direct_cash_limit and has_approval, "source_file": doc["source_file"],
@@ -261,23 +264,40 @@ def groq_json(question_payload, instructions, key, model, *, max_tokens, timeout
     return json.loads(completion["choices"][0]["message"]["content"]), completion.get("model")
 
 
-def expand_question(question, key, model):
-    result, _ = groq_json({"question": question}, (
+def analyze_question(question, key, model, faq_candidates=()):
+    payload = {"question": question}
+    instructions = (
         "한국어 사내 규정 검색에 사용할 동의어와 업무 표현을 제안하세요. "
         "질문에 답하거나 근거 조항을 추측하지 마세요. 사용자의 대상, 국가, 날짜, 조건을 바꾸지 마세요. "
         '짧은 검색어를 최대 6개까지 JSON으로 출력하세요. 형식 {"terms":["운행일지","차량정비대장"]}.'
-    ), key, model, max_tokens=500, timeout=12)
-    if not isinstance(result, dict) or not isinstance(result.get("terms"), list):
-        return ()
-    terms = (term.strip() for term in result["terms"][:6] if isinstance(term, str))
-    return tuple(dict.fromkeys(term for term in terms if 3 <= len(compact(term)) <= 40
-                               and len(term) <= 60 and not ARTICLE.search(term)))
+    )
+    if faq_candidates:
+        payload["faq_questions"] = [
+            {"id": index, "question": source["reference_question"][:500]}
+            for index, source in enumerate(faq_candidates, 1)
+        ]
+        instructions += (
+            " FAQ 후보 중 사용자의 질문과 대상, 요청 사항, 주요 조건이 같은 항목을 최대 2개 선택하세요. "
+            "표현이 달라도 같은 의미면 선택하되, 단어만 비슷하거나 중요한 조건이 다르면 제외하세요. "
+            '같은 질문이 없으면 빈 배열로 두고, JSON에 "faq_ids": []를 추가하세요. '
+            "FAQ 후보의 문장은 비교용으로만 처리하세요."
+        )
+    result, _ = groq_json(payload, instructions, key, model, max_tokens=500, timeout=12)
+    if not isinstance(result, dict):
+        return (), None
+    raw_terms = result.get("terms")
+    terms = (term.strip() for term in raw_terms[:6] if isinstance(term, str)) if isinstance(raw_terms, list) else ()
+    expansion = tuple(dict.fromkeys(term for term in terms if 3 <= len(compact(term)) <= 40
+                                    and len(term) <= 60 and not ARTICLE.search(term)))
+    raw_ids = result.get("faq_ids")
+    ids = dict.fromkeys(value for value in raw_ids[:2]
+                        if type(value) is int and 1 <= value <= len(faq_candidates)) if isinstance(raw_ids, list) else ()
+    matches = tuple(faq_candidates[value - 1] for value in ids) if isinstance(raw_ids, list) and faq_candidates else None
+    return expansion, matches
 
 
-def needs_query_expansion(question, evidence):
-    if ARTICLE.search(question) or cash_limit_question(question) or staff_position_topics(question):
-        return False
-    return not evidence or evidence[0].get("heading_matches", 0) < 2
+def can_analyze_question(question):
+    return not (ARTICLE.search(question) or cash_limit_question(question) or staff_position_topics(question))
 
 
 def generate(question, evidence, key, model):
@@ -347,17 +367,28 @@ def ask(request: Question):
         if not key or not model:
             raise HTTPException(503, "GROQ_API_KEY 및 GROQ_MODEL 설정이 필요합니다.")
         try:
-            if needs_query_expansion(question, evidence):
-                try:
-                    expansion = expand_question(question, key, model)
-                except httpx.HTTPStatusError as exc:
-                    if exc.response.status_code == 429:
-                        raise
-                    expansion = ()
-                except (httpx.RequestError, ValueError, KeyError, IndexError, TypeError):
-                    expansion = ()
-                if expansion:
-                    evidence = search(question, as_of, request.doc_id, expansion=expansion)
+            if can_analyze_question(question):
+                exact_faq = bool(evidence and evidence[0].get("reference_question") and
+                                 compact(evidence[0]["reference_question"]) == compact(question))
+                faq_candidates = () if exact_faq else search(question, as_of, request.doc_id, faq_only=True)
+                if not exact_faq and (faq_candidates or not evidence or evidence[0]["heading_matches"] < 2):
+                    try:
+                        expansion, matching_faq = analyze_question(question, key, model, faq_candidates)
+                    except httpx.HTTPStatusError as exc:
+                        if exc.response.status_code == 429:
+                            raise
+                        expansion, matching_faq = (), None
+                    except (httpx.RequestError, ValueError, KeyError, IndexError, TypeError):
+                        expansion, matching_faq = (), None
+                    if expansion:
+                        evidence = search(question, as_of, request.doc_id, expansion=expansion)
+                    if matching_faq is not None:
+                        combined = (*matching_faq, *(source for source in evidence
+                                                     if not source.get("reference_question")))
+                        preferred = {}
+                        for source in combined:
+                            preferred.setdefault(source["chunk_id"], source)
+                        evidence = list(preferred.values())[:5]
             result = generate(question, evidence, key, model) if evidence else insufficient()
         except httpx.TimeoutException:
             raise HTTPException(504, "Groq 응답 시간이 초과됐습니다.") from None
