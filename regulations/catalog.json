@@ -35,12 +35,14 @@
     "source": "붙임. 해외사무소 파견직원 복무 및 지원 업무 FAQ.hwpx",
     "doc_id": "overseas-dispatch-faq",
     "kind": "manual",
-    "date_note": "문서 개정일 미기재"
+    "date_note": "사용자 지정 개정일을 검색 적용일로 사용",
+    "revision_date": "2022-10-18"
   },
   {
     "source": "해외사무소 파견직원 복무 및 지원 업무 매뉴얼 .pdf",
     "doc_id": "overseas-dispatch-manual",
     "kind": "manual",
-    "date_note": "표지 2026년 6월 / 일 단위 적용일 미확인"
+    "date_note": "사용자 지정 개정일을 검색 적용일로 사용",
+    "revision_date": "2026-06-01"
   }
 ]
