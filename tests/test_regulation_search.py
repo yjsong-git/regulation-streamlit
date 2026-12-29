@@ -97,3 +97,35 @@ class RegulationSearchTests(unittest.TestCase):
                 self.assertEqual(caught.exception.status_code, 429)
                 self.assertEqual(caught.exception.headers["Retry-After"], "120")
                 self.assertEqual(post.call_count, 1)
+
+    def test_housing_matches_country_and_grade_in_merged_rows(self):
+        from regulation_agent.app import Question, ask
+
+        catalog = Path(__file__).resolve().parents[1] / "regulations" / "catalog.json"
+        manifest = next(m for m in read_catalog(catalog) if m["document"]["doc_id"] == "overseas-rules")
+        with TemporaryDirectory() as temp, patch.dict(os.environ, {
+            "REGULATION_DB": str(Path(temp) / "housing.sqlite")
+        }), patch("regulation_agent.app.httpx.post") as post:
+            register(manifest)
+            doc = manifest["document"]
+            approve(doc["doc_id"], doc["version_id"], date.fromisoformat(doc["effective_date"]))
+            as_of = date(2026, 12, 29)
+            for question, amount, exact_row in (
+                ("나는 캄보디아 부소장(4급)인데, 주거비 지원액 상한이 얼마지",
+                 "월 미화 3,350달러", "캄보디아 | 4급 | 3,350"),
+                ("캄보디아 2급 주택임차료 한도", "월 미화 3,650달러", "캄보디아 | 1-2급 | 3,650"),
+                ("모로코 4급 주거비 상한", "월 20,946 (현지 통화)", "모로코 | 4급 | 20,946"),
+            ):
+                with self.subTest(question=question):
+                    result = ask(Question(question=question, as_of=as_of, mode="groq"))
+                    self.assertIn(amount, result["answer"])
+                    self.assertEqual(len(result["sources"]), 1)
+                    self.assertIn(exact_row, result["sources"][0]["excerpt"])
+            for question in ("캄보디아 주거비 상한", "캄보디아 9급 주거비 상한",
+                             "캄보디아와 모로코 4급 주거비 상한"):
+                result = ask(Question(question=question, as_of=as_of))
+                self.assertEqual(result["status"], "insufficient_evidence")
+                self.assertFalse(result["sources"])
+            result = ask(Question(question="캄보디아 4급 주거비 상한", as_of=date(2026, 6, 1)))
+            self.assertEqual(result["status"], "insufficient_evidence")
+            post.assert_not_called()

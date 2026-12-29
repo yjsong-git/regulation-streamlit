@@ -15,6 +15,8 @@ from fastapi import FastAPI, HTTPException
 import httpx
 from pydantic import BaseModel, Field
 
+from regulation_agent.housing import housing_limit_question, resolve_housing_limit
+
 app = FastAPI(title="해외사무소 규정 검색")
 ARTICLE = re.compile(r"제\s*(\d+)\s*조(?:\s*의\s*(\d+))?")
 STOP = {"어떻게", "무엇인가요", "알려주세요", "있나요", "되나요", "인가요", "어떤", "대한", "또는", "그리고"}
@@ -155,12 +157,16 @@ def staff_position_heading(heading):
     return None
 
 
-def search(question, as_of, doc_id=None, *, expansion=()):
+def active_versions(as_of, doc_id=None):
     with closing(database()) as db:
-        rows = db.execute("""SELECT * FROM (
+        return db.execute("""SELECT * FROM (
             SELECT *, ROW_NUMBER() OVER (PARTITION BY doc_id ORDER BY effective_date DESC) AS rank
             FROM versions WHERE approved=1 AND effective_date<=?
             AND (? IS NULL OR doc_id=?)) WHERE rank=1""", (as_of.isoformat(), doc_id, doc_id)).fetchall()
+
+
+def search(question, as_of, doc_id=None, *, expansion=()):
+    rows = active_versions(as_of, doc_id)
     question = unicodedata.normalize("NFC", question)
     articles = {f"제{int(m[1])}조" + (f"의{int(m[2])}" if m[2] else "")
                 for m in ARTICLE.finditer(question)}
@@ -317,6 +323,14 @@ def ask(request: Question):
     if len(question) < 2:
         raise HTTPException(422, "질문을 입력하세요.")
     as_of = request.as_of or datetime.now(ZoneInfo("Asia/Seoul")).date()
+    if housing_limit_question(question):
+        versions = []
+        for row in active_versions(as_of, request.doc_id):
+            manifest = json.loads(row["manifest"])
+            versions.append((manifest["document"], manifest["chunks"], row["effective_date"]))
+        source, answer = resolve_housing_limit(question, versions)
+        return {"status": "answered" if source else "insufficient_evidence",
+                "answer": answer, "sources": [source] if source else [], "as_of": as_of.isoformat()}
     evidence = search(question, as_of, request.doc_id)
     if request.mode == "search":
         result = {"status": "search_results", "answer": None, "sources": evidence} if evidence else insufficient()
