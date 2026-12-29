@@ -16,7 +16,16 @@ ARTICLE = re.compile(r'^제\s*(\d+)\s*조(?:\s*의\s*(\d+))?(?=\s*[（(]|\s*[<�
 LEVEL = re.compile(r'^제\s*\d+\s*(장|절)(?:\s|$)')
 SUPPLEMENT = re.compile(r'^부\s*칙(?=\s|[<〈(（]|$)')
 APPENDIX = re.compile(r'^[\[【<〈]?\s*별\s*(표|지)(?:\s*제)?\s*(\d+)?(?:\s*호|\s*서식|[\]】>〉]|\s|$)')
-TOPIC = re.compile(r'^(?:Q\s*[.．]\s*질의사항\s*:|[1-9]\.\s*(?:해외사무소|각종\s+양식)|[가-하]\.\s+|[□☐]\s*|\[(?:해외사무소|자산취득신청서|별지))')
+QA_QUESTION = re.compile(
+    r'^\s*(?:Q\s*\d*\s*[.．:：)]\s*(?:질의사항\s*[:：]\s*)?|(?:질문|질의사항)\s*[:：]\s*)',
+    re.IGNORECASE | re.MULTILINE,
+)
+QA_ANSWER = re.compile(
+    r'^\s*(?:A\s*\d*\s*[.．:：)]\s*(?:답변\s*[:：]\s*)?|답변\s*[:：]\s*)',
+    re.IGNORECASE | re.MULTILINE,
+)
+QA_REFERENCE = re.compile(r'^(?:관련\s*규정\s*[:：]|[「『<]해외사무소)', re.MULTILINE)
+TOPIC = re.compile(r'^(?:[1-9]\.\s*(?:해외사무소|각종\s+양식)|[가-하]\.\s+|[□☐]\s*|\[(?:해외사무소|자산취득신청서|별지))')
 REFERENCE = re.compile(r'「([^」\n]+)」(?:\s*(제\s*\d+\s*[장절조](?:\s*의\s*\d+)?(?:\s*제\s*\d+\s*[항호])*))?|<([^>\n]+?제\s*\d+\s*조[^>\n]*)>')
 LIMIT = re.compile(r'(?:(?:US\$|USD|미화|\$)\s*[\d,.]+(?:\s*(?:달러|불))?|(?:매월|익월)\s*\d+\s*일(?:까지)?|[\d,.]+\s*(?:만원|원|개월|시간|년|일|회|%|㎞|km))(?:\s*(?:이내|이상|이하|초과|미만|까지))?')
 MAX_UPLOAD = 32 * 1024 * 1024
@@ -128,6 +137,28 @@ def pdf_blocks(path, warnings):
             yield from lines
 
 
+def split_qa(content):
+    question_marker = QA_QUESTION.match(content)
+    if not question_marker:
+        return None
+    answer_marker = QA_ANSWER.search(content, question_marker.end())
+    if not answer_marker:
+        return None
+    question = content[question_marker.end():answer_marker.start()].strip()
+    answer = content[answer_marker.end():].strip()
+    # Numbered topic labels sometimes precede the next Q marker in the source.
+    answer = re.sub(r'(?<=\.)\s*\n\d+\)\s+[^\n]+$', '', answer).strip()
+    references = ""
+    if reference := QA_REFERENCE.search(answer):
+        references = answer[reference.start():].strip()
+        answer = answer[:reference.start()].strip()
+        # The next FAQ topic can be printed immediately after the reference.
+        references = re.sub(r'\n\d+[.)]\s+[^\n]+$', '', references).strip()
+    if not question or not answer:
+        return None
+    return {"question": question, "answer": answer, "references": references}
+
+
 def chunk_blocks(blocks, kind, doc_id, version_id):
     chunks, buffer = [], []
     chapter = section = None
@@ -154,6 +185,9 @@ def chunk_blocks(blocks, kind, doc_id, version_id):
             'mentioned_roles': [role for role in ('사무소장', '금전출납담당자', '파견직원', '코디네이터', '현지직원', '본부')
                                 if role in content],
         }
+        qa = split_qa(content) if chunk_type == 'qa' else None
+        if qa:
+            metadata['qa'] = qa
         chunks.append({'chunk_id': f'{doc_id}/{version_id}/{logical_key}',
                        'logical_key': logical_key, 'type': chunk_type, 'content': content,
                        'content_hash': digest(json.dumps([chapter, section, [
@@ -190,7 +224,10 @@ def chunk_blocks(blocks, kind, doc_id, version_id):
                 flush()
                 key = f'제{int(article[1])}조' + (f'의{int(article[2])}' if article[2] else '')
                 chunk_type = 'article'
-        elif TOPIC.match(line) and not re.search(r'[·…]{2,}', line):
+        elif QA_QUESTION.match(line):
+            flush()
+            key, chunk_type = re.sub(r'\s+', '', line), 'qa'
+        elif chunk_type != 'qa' and TOPIC.match(line) and not re.search(r'[·…]{2,}', line):
             flush()
             key, chunk_type = re.sub(r'\s+', '', line), 'topic'
         buffer.append(block)

@@ -85,7 +85,11 @@ def relevant_sentence(excerpt, question):
 
 def highlighted_excerpt(source, question):
     excerpt = source["excerpt"]
-    span = (0, len(excerpt)) if source.get("paragraph") else relevant_sentence(excerpt, question)
+    faq_answer = source.get("reference_answer")
+    if faq_answer and (start := excerpt.find(faq_answer)) >= 0:
+        span = (start, start + len(faq_answer))
+    else:
+        span = (0, len(excerpt)) if source.get("paragraph") else relevant_sentence(excerpt, question)
     if span:
         start, end = span
         highlighted = (escape(excerpt[:start]) + f"<strong><u>{escape(excerpt[start:end])}</u></strong>"
@@ -98,6 +102,9 @@ def highlighted_excerpt(source, question):
 def local_answer_preview(sources, question):
     previews = []
     for source in sources:
+        if faq_answer := source.get("reference_answer"):
+            previews.append(faq_answer)
+            continue
         excerpt = source["excerpt"]
         span = relevant_sentence(excerpt, question)
         if not span:

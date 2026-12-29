@@ -129,3 +129,33 @@ class RegulationSearchTests(unittest.TestCase):
             result = ask(Question(question="캄보디아 4급 주거비 상한", as_of=date(2026, 6, 1)))
             self.assertEqual(result["status"], "insufficient_evidence")
             post.assert_not_called()
+
+    def test_all_faq_questions_retrieve_separate_answer(self):
+        from regulation_agent.app import Question, ask
+        from regulation_ingest.ingest import split_qa
+
+        self.assertEqual(split_qa("질문: 사용 기한은 언제인가요?\n답변: 월말까지입니다."),
+                         {"question": "사용 기한은 언제인가요?", "answer": "월말까지입니다.", "references": ""})
+        self.assertIsNone(split_qa("Q. 아직 답변이 없는 질문입니다."))
+        catalog = Path(__file__).resolve().parents[1] / "regulations" / "catalog.json"
+        with TemporaryDirectory() as temp, patch.dict(os.environ, {
+            "REGULATION_DB": str(Path(temp) / "faq.sqlite")
+        }):
+            entries = []
+            for manifest in read_catalog(catalog):
+                register(manifest)
+                doc = manifest["document"]
+                if doc["effective_date"]:
+                    approve(doc["doc_id"], doc["version_id"], date.fromisoformat(doc["effective_date"]))
+                if doc["doc_id"] == "overseas-dispatch-faq":
+                    entries = [chunk for chunk in manifest["chunks"] if chunk["metadata"].get("qa")]
+            self.assertEqual(len(entries), 77)
+            for chunk in entries:
+                qa = chunk["metadata"]["qa"]
+                with self.subTest(question=qa["question"]):
+                    result = ask(Question(question=qa["question"], as_of=date(2026, 12, 29)))
+                    source = result["sources"][0]
+                    self.assertEqual(source["chunk_id"], chunk["chunk_id"])
+                    self.assertEqual(source["reference_answer"], qa["answer"])
+                    self.assertTrue(qa["answer"])
+                    self.assertIn(qa["question"], source["excerpt"])
