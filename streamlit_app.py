@@ -154,7 +154,7 @@ st.markdown("""
     .block-container {
         padding-top: 2rem;
         padding-bottom: 3rem;
-        max-width: 1370px;
+        max-width: 1560px;
     }
 
     html, body, [data-testid="stAppViewContainer"], [class*="css"],
@@ -469,7 +469,7 @@ with thread:
         st.info("예시 질문: 사무소에 현금을 얼마까지 보관할 수 있나요?")
     selected_sources = st.session_state.setdefault("selected_sources", {})
     for answer_id, question_text, response in conversation:
-        chat, evidence = st.columns([2, 1], gap="large")
+        chat, evidence = st.columns([55, 45], gap="medium")
         with chat:
             with st.chat_message("user"):
                 st.text(question_text)
