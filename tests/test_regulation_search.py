@@ -50,7 +50,7 @@ class RegulationSearchTests(unittest.TestCase):
                              "제19조")
 
 
-    def test_groq_expansion_is_optional_and_preserves_original_question(self):
+    def test_groq_only_summarizes_local_search_results(self):
         import json
         import httpx
         from fastapi import HTTPException
@@ -74,15 +74,20 @@ class RegulationSearchTests(unittest.TestCase):
 
             question = Question(question="차 쓴 내역 어떻게 남겨?", as_of=date(2026, 12, 24),
                                 mode="groq", doc_id="overseas-vehicles")
-            expansion = reply({"terms": ["운행일지", "차량운행일지", "제900조"]})
             answer = reply({"answer": "운행일지를 작성합니다.", "source_ids": [1]})
-            with patch("regulation_agent.app.httpx.post", side_effect=[expansion, answer]) as post:
+            with patch("regulation_agent.app.httpx.post", return_value=answer) as post:
                 result = ask(question)
                 self.assertEqual(result["sources"][0]["article_no"], "제16조")
-                first, second = [json.loads(call.kwargs["json"]["messages"][1]["content"])
-                                 for call in post.call_args_list]
-                self.assertEqual(first, {"question": question.question})
-                self.assertEqual(second["question"], question.question)
+                self.assertEqual(post.call_count, 1)
+                payload = json.loads(post.call_args.kwargs["json"]["messages"][1]["content"])
+                self.assertEqual(payload["question"], question.question)
+                self.assertTrue(payload["sources"])
+                self.assertNotIn("faq_questions", payload)
+
+            unknown = question.model_copy(update={"question": "zzzznonexistent9999"})
+            with patch("regulation_agent.app.httpx.post") as post:
+                self.assertEqual(ask(unknown)["status"], "insufficient_evidence")
+                post.assert_not_called()
 
             direct = question.model_copy(update={"question": "제16조"})
             with patch("regulation_agent.app.httpx.post", return_value=answer) as post:
