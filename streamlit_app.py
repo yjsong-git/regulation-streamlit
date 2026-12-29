@@ -202,7 +202,7 @@ search_path = session_index.path if session_index else database_path
 today = datetime.now(ZoneInfo("Asia/Seoul")).date()
 
 def clear_conversation():
-    for key in ("conversation", "selected_source", "saved_feedback_ids"):
+    for key in ("conversation", "selected_sources", "saved_feedback_ids"):
         st.session_state.pop(key, None)
 
 
@@ -229,7 +229,7 @@ def render_answer(answer_id, question, result):
             paragraph = source.get("paragraph")
             label = f"근거 {number} · {locator}" + (f" {paragraph}" if paragraph else "")
             if st.button(label, key=f"citation-{answer_id}-{number}"):
-                st.session_state["selected_source"] = (question, source)
+                st.session_state.setdefault("selected_sources", {})[answer_id] = source
         st.caption("👎를 누르면 질문과 답변이 개선 검토용으로 저장됩니다.")
         saved = st.session_state.setdefault("saved_feedback_ids", set())
         if answer_id in saved:
@@ -333,65 +333,60 @@ if st.session_state.pop("show_quota_dialog", False):
     show_quota_dialog()
 
 conversation = st.session_state.setdefault("conversation", [])
-chat, evidence = st.columns([2, 1], gap="large")
-with chat:
-    st.subheader("질문과 답변")
-    thread = st.container()
-    if remaining:
-        st.warning(f"Groq 사용 한도에 도달했습니다. 약 {remaining:,}초 후 다시 확인하세요.")
-        st.button("한도 상태 다시 확인")
-    question = st.chat_input("해외사무소 운영 규정을 질문하세요", max_chars=1000,
-                             disabled=bool(remaining))
-    if question:
-        if quota["until"] > monotonic():
-            st.session_state["show_quota_dialog"] = True
-            st.rerun()
-        if len(question.strip()) < 2:
-            st.warning("질문을 두 글자 이상 입력하세요.")
-        else:
-            with st.spinner("규정 근거를 확인하고 있습니다."), use_database(search_path):
-                request = Question(question=question, as_of=as_of,
-                                   mode="groq" if use_groq and groq_enabled else "search")
-                try:
-                    result = ask(request)
-                except HTTPException as exc:
-                    if exc.status_code == 429:
-                        delay = retry_delay((exc.headers or {}).get("Retry-After"))
-                        quota["until"] = max(quota["until"], monotonic() + delay)
-                        st.session_state["show_quota_dialog"] = True
-                        st.rerun()
-                    st.warning(f"{exc.detail} 검색된 원문을 표시합니다.")
-                    result = ask(Question(question=question, as_of=as_of))
-            conversation.append((uuid4().hex, question, result))
-            if result["sources"]:
-                st.session_state["selected_source"] = (question, result["sources"][0])
-            else:
-                st.session_state.pop("selected_source", None)
-    with thread:
-        if not conversation:
-            st.info("예시 질문: 사무소에 현금을 얼마까지 보관할 수 있나요?")
-        for answer_id, question_text, response in conversation:
+st.subheader("질문과 답변")
+thread = st.container()
+if remaining:
+    st.warning(f"Groq 사용 한도에 도달했습니다. 약 {remaining:,}초 후 다시 확인하세요.")
+    st.button("한도 상태 다시 확인")
+question = st.chat_input("해외사무소 운영 규정을 질문하세요", max_chars=1000,
+                         disabled=bool(remaining))
+if question:
+    if quota["until"] > monotonic():
+        st.session_state["show_quota_dialog"] = True
+        st.rerun()
+    if len(question.strip()) < 2:
+        st.warning("질문을 두 글자 이상 입력하세요.")
+    else:
+        with st.spinner("규정 근거를 확인하고 있습니다."), use_database(search_path):
+            request = Question(question=question, as_of=as_of,
+                               mode="groq" if use_groq and groq_enabled else "search")
+            try:
+                result = ask(request)
+            except HTTPException as exc:
+                if exc.status_code == 429:
+                    delay = retry_delay((exc.headers or {}).get("Retry-After"))
+                    quota["until"] = max(quota["until"], monotonic() + delay)
+                    st.session_state["show_quota_dialog"] = True
+                    st.rerun()
+                st.warning(f"{exc.detail} 검색된 원문을 표시합니다.")
+                result = ask(Question(question=question, as_of=as_of))
+        conversation.append((uuid4().hex, question, result))
+
+with thread:
+    if not conversation:
+        st.info("예시 질문: 사무소에 현금을 얼마까지 보관할 수 있나요?")
+    selected_sources = st.session_state.setdefault("selected_sources", {})
+    for answer_id, question_text, response in conversation:
+        chat, evidence = st.columns([2, 1], gap="large")
+        with chat:
             with st.chat_message("user"):
                 st.text(question_text)
             render_answer(answer_id, question_text, response)
-
-with evidence:
-    st.subheader("인용 원문")
-    if selected := st.session_state.get("selected_source"):
-        question_text, source = selected
-        with st.container(border=True):
-            st.markdown("**" + source["title"].replace("*", "\\*") + "**")
-            locator = " ".join(filter(None, [source["article_no"], source.get("paragraph")]))
-            if locator:
-                st.caption(locator)
-            st.caption(f"시행일 {source['effective_date']}")
-            if source["page_start"]:
-                st.caption(f"PDF {source['page_start']}–{source['page_end']}페이지")
-            st.html(highlighted_excerpt(source, question_text))
-            if source["excerpt_truncated"]:
-                st.caption("이 발췌문은 원문 일부입니다.")
-    else:
-        st.caption("답변의 근거 버튼을 선택하면 해당 조항이 여기에 표시됩니다.")
+        with evidence:
+            if response["sources"]:
+                st.subheader("인용 원문")
+                source = selected_sources.get(answer_id, response["sources"][0])
+                with st.container(border=True):
+                    st.markdown("**" + source["title"].replace("*", "\\*") + "**")
+                    locator = " ".join(filter(None, [source["article_no"], source.get("paragraph")]))
+                    if locator:
+                        st.caption(locator)
+                    st.caption(f"시행일 {source['effective_date']}")
+                    if source["page_start"]:
+                        st.caption(f"PDF {source['page_start']}–{source['page_end']}페이지")
+                    st.html(highlighted_excerpt(source, question_text))
+                    if source["excerpt_truncated"]:
+                        st.caption("이 발췌문은 원문 일부입니다.")
 
 
 st.divider()
