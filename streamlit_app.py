@@ -66,29 +66,54 @@ def show_quota_dialog():
         st.rerun()
 
 
+def relevant_sentence(excerpt, question):
+    """Return the original text span that best matches the question."""
+    segments = re.split(r"((?<=[다요함됨]\.)[ \t]+|\n)", excerpt)
+    terms = {
+        re.sub(r"(?:에서|에게|의|은|는|이|가|을|를|에)$", "", word) if len(word) >= 3 else word
+        for word in re.findall(r"[가-힣a-zA-Z0-9]+", question.lower()) if word not in STOP
+    }
+    terms = {word for word in terms if len(word) >= 2}
+    scores = [sum(len(word) for word in terms if word in compact(segment)) for segment in segments]
+    best = max(range(len(segments)), key=scores.__getitem__)
+    selected = segments[best].strip()
+    if not scores[best] or not selected:
+        return None
+    start = sum(map(len, segments[:best])) + len(segments[best]) - len(segments[best].lstrip())
+    return start, start + len(selected)
+
+
 def highlighted_excerpt(source, question):
     excerpt = source["excerpt"]
-    if source.get("paragraph"):
-        # Keep the whole selected provision, including any exception or condition.
-        highlighted = f"<strong><u>{escape(excerpt)}</u></strong>"
+    span = (0, len(excerpt)) if source.get("paragraph") else relevant_sentence(excerpt, question)
+    if span:
+        start, end = span
+        highlighted = (escape(excerpt[:start]) + f"<strong><u>{escape(excerpt[start:end])}</u></strong>"
+                       + escape(excerpt[end:]))
     else:
-        segments = re.split(r"((?<=[다요함됨]\.)[ \t]+|\n)", excerpt)
-        terms = {
-            re.sub(r"(?:에서|에게|의|은|는|이|가|을|를|에)$", "", word) if len(word) >= 3 else word
-            for word in re.findall(r"[가-힣a-zA-Z0-9]+", question.lower()) if word not in STOP
-        }
-        terms = {word for word in terms if len(word) >= 2}
-        scores = [sum(len(word) for word in terms if word in compact(segment)) for segment in segments]
-        best = max(range(len(segments)), key=scores.__getitem__)
-        # Preserve original whitespace by locating the selected text span in the excerpt.
-        winner = segments[best].strip()
-        if scores[best] and winner:
-            offset = sum(map(len, segments[:best])) + len(segments[best]) - len(segments[best].lstrip())
-            highlighted = (escape(excerpt[:offset]) + f"<strong><u>{escape(winner)}</u></strong>"
-                           + escape(excerpt[offset + len(winner):]))
-        else:
-            highlighted = escape(excerpt)
+        highlighted = escape(excerpt)
     return '<div style="white-space: pre-wrap; overflow-wrap: anywhere;">' + highlighted + '</div>'
+
+
+def local_answer_preview(sources, question):
+    previews = []
+    for source in sources:
+        excerpt = source["excerpt"]
+        span = relevant_sentence(excerpt, question)
+        if not span:
+            continue
+        start, end = span
+        selected = excerpt[start:end]
+        # Keep the usual limit and its adjoining exception together when they form one rule.
+        if source.get("paragraph"):
+            exception = re.match(r"\s*((?:단\s*[,，]|다만\s*[,，])[^\n]+)", excerpt[end:])
+            if exception:
+                selected += "\n" + exception[1].strip()
+        topic = source.get("staff_position_topic")
+        previews.append(f"{topic}\n{selected}" if topic else selected)
+    if not previews:
+        return "검색된 조항이 있습니다. 질문에 직접 답하는 내용은 인용 원문에서 확인해 주세요."
+    return "\n\n".join(previews)
 
 
 TITLE = "해외사무소 총무(운영 업무) 지원 에이전트"
@@ -210,18 +235,13 @@ def render_answer(answer_id, question, result):
     excerpts = [] if result["answer"] else result["sources"][:1]
     if excerpts and excerpts[0].get("staff_position_topic"):
         excerpts = result["sources"]
-    displayed = result["answer"] or "\n\n".join(source["excerpt"] for source in excerpts)
+    displayed = result["answer"] or local_answer_preview(excerpts, question)
     with st.chat_message("assistant"):
         model = result.get("model") or result.get("requested_model")
         st.caption(" · ".join(filter(None, [f"기준일 {result['as_of']}", model])))
-        if result["answer"]:
-            st.text(displayed)
-        else:
-            st.caption("관련 규정 원문 발췌")
-            for source in excerpts:
-                if topic := source.get("staff_position_topic"):
-                    st.markdown(f"**{topic}**")
-                st.html(highlighted_excerpt(source, question))
+        if not result["answer"]:
+            st.caption("관련 문장 발췌 · 세부 조건은 인용 원문에서 확인하세요.")
+        st.text(displayed)
         for number, source in enumerate(result["sources"], 1):
             locator = source.get("article_no") or (
                 f"PDF {source['page_start']}쪽" if source.get("page_start") else source["title"]
