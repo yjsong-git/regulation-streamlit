@@ -262,20 +262,25 @@ def render_groq_usage():
     st.caption("최근 응답 기준이며 실시간 잔여량이나 과금 정보와 다를 수 있습니다.")
 
 
-def render_public_groq_tokens():
+def render_public_groq_limits():
     snapshot = latest_groq_usage(os.getenv("GROQ_MODEL", "").strip())
     if not snapshot:
-        st.caption("Groq 분당 토큰 잔여량 · 아직 수신한 정보 없음")
+        st.caption("Groq 분당 토큰 · 일일 요청 잔여량 · 아직 수신한 정보 없음")
         return
-    tokens = snapshot.tokens
     seoul = ZoneInfo("Asia/Seoul")
-    remaining = f"{tokens.remaining:,}" if tokens.remaining is not None else "미제공"
-    total = f" / {tokens.total:,}" if tokens.total is not None else ""
-    observed = snapshot.received_at.astimezone(seoul).strftime("%H:%M:%S")
-    reset = (tokens.resets_at.astimezone(seoul).strftime("%Y-%m-%d %H:%M:%S")
-             if tokens.resets_at else "미제공")
-    reset_label = "초기화 예정" if not tokens.resets_at or tokens.resets_at > datetime.now(timezone.utc) else "최근 응답의 초기화 시각"
-    st.caption(f"Groq 분당 토큰 잔여량 {remaining}{total} · {reset_label} {reset} · 최근 응답 {observed} KST")
+    now = datetime.now(timezone.utc)
+    for label, limit in (("분당 토큰", snapshot.tokens), ("일일 요청", snapshot.requests)):
+        remaining = f"{limit.remaining:,}" if limit.remaining is not None else "미제공"
+        total = f" / {limit.total:,}" if limit.total is not None else ""
+        if limit.resets_at:
+            reset = limit.resets_at.astimezone(seoul).strftime("%Y-%m-%d %H:%M:%S KST")
+            reset_label = "초기화 예정" if limit.resets_at > now else "최근 응답의 초기화 시각"
+            reset_info = f"{reset_label} {reset}"
+        else:
+            reset_info = "초기화 시각 미제공"
+        st.caption(f"Groq {label} 잔여량 {remaining}{total} · {reset_info}")
+    observed = snapshot.received_at.astimezone(seoul).strftime("%Y-%m-%d %H:%M:%S KST")
+    st.caption(f"최근 Groq 응답 기준 {observed}")
 
 
 def clear_conversation():
@@ -434,7 +439,7 @@ thread = st.container()
 if remaining:
     st.warning(f"Groq 사용 한도에 도달했습니다. 약 {remaining:,}초 후 다시 확인하세요.")
     st.button("한도 상태 다시 확인")
-public_groq_tokens = st.container()
+public_groq_limits = st.container()
 question = st.chat_input("해외사무소 운영 규정을 질문하세요", max_chars=1000,
                          disabled=bool(remaining))
 if question:
@@ -498,8 +503,8 @@ with thread:
                         st.caption("이 발췌문은 원문 일부입니다.")
 
 
-with public_groq_tokens:
-    render_public_groq_tokens()
+with public_groq_limits:
+    render_public_groq_limits()
 
 if usage_panel is not None:
     with usage_panel:
