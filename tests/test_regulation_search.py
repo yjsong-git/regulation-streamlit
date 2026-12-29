@@ -181,3 +181,32 @@ class RegulationSearchTests(unittest.TestCase):
                    return_value=({"answer": summary, "source_ids": [1]}, "mock")):
             result = generate(question, [faq], "test", "test")
             self.assertEqual(result["answer"], summary)
+
+    def test_orthodontic_support_uses_medical_exclusion_not_generic_aid(self):
+        from regulation_agent.app import Question, ask, orthodontic_support_question
+
+        with TemporaryDirectory() as temp, patch.dict(os.environ, {
+            "REGULATION_DB": str(Path(temp) / "orthodontic.sqlite")
+        }), patch("regulation_agent.app.httpx.post") as model:
+            catalog = Path(__file__).resolve().parents[1] / "regulations" / "catalog.json"
+            for manifest in read_catalog(catalog):
+                register(manifest)
+                doc = manifest["document"]
+                if doc["effective_date"]:
+                    approve(doc["doc_id"], doc["version_id"], date.fromisoformat(doc["effective_date"]))
+            for question in ("사무소 파견시 치아 교정에 대한 비용 지원도 받을 수 있어?",
+                             "나 이빨 교정 중인데 이것도 지원 받을 수 있어?"):
+                for mode in ("search", "groq"):
+                    with self.subTest(question=question, mode=mode):
+                        result = ask(Question(question=question, as_of=date(2026, 12, 29), mode=mode))
+                        self.assertIn("본부 직접 의료비 지원 대상에서 제외", result["answer"])
+                        self.assertIn("보험사 자체 보장 여부", result["answer"])
+                        self.assertEqual(len(result["sources"]), 1)
+                        source = result["sources"][0]
+                        self.assertEqual(source["doc_id"], "overseas-dispatch-manual")
+                        self.assertEqual(source["page_start"], 101)
+                        self.assertIn("부정교합치 교정", source["excerpt"])
+            prior = ask(Question(question="치아교정 비용 지원", as_of=date(2026, 5, 31)))
+            self.assertEqual(prior["status"], "insufficient_evidence")
+            self.assertFalse(orthodontic_support_question("치아 교정을 위한 치석 제거 비용 지원"))
+            model.assert_not_called()

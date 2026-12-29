@@ -359,12 +359,58 @@ class Question(BaseModel):
     mode: str = Field(default="search", pattern="^(search|groq)$")
 
 
+def orthodontic_support_question(question):
+    text = compact(question)
+    return any(term in text for term in ("치아교정", "치열교정", "이빨교정", "부정교합", "치아를교정")) and any(
+        term in text for term in ("지원", "보험", "보장", "비용", "경비", "청구")
+    ) and not any(term in text for term in ("치석", "스케일링"))
+
+
+def orthodontic_support(as_of, doc_id):
+    for row in active_versions(as_of, doc_id):
+        manifest = json.loads(row["manifest"])
+        document = manifest["document"]
+        if document["doc_id"] != "overseas-dispatch-manual":
+            continue
+        for chunk in manifest["chunks"]:
+            blocks = chunk["blocks"]
+            for index, block in enumerate(blocks):
+                if "부정교합치교정" not in compact(block["text"]):
+                    continue
+                page = block["source"].get("page")
+                context = [item["text"] for item in blocks[max(0, index - 16):index]
+                           if item["source"].get("page") == page]
+                heading = next((line for line in context if "보험사에서지원하지않을시" in compact(line)
+                                and "본부에서직접지원" in compact(line)), None)
+                if not heading or not any("비지원대상" in compact(line) for line in context):
+                    continue
+                return {
+                    "chunk_id": chunk["chunk_id"], "title": document["title"],
+                    "doc_id": document["doc_id"], "version_id": document["version_id"],
+                    "revision_date": document["revision_date"], "effective_date": row["effective_date"],
+                    "article_no": None, "paragraph": None, "source_file": document["source_file"],
+                    "page_start": page, "page_end": page, "locations": [block["source"]],
+                    "excerpt": "\n".join([heading, "비지원대상", block["text"]]),
+                    "excerpt_truncated": False,
+                }
+    return None
+
+
 @app.post("/ask")
 def ask(request: Question):
     question = request.question.strip()
     if len(question) < 2:
         raise HTTPException(422, "질문을 입력하세요.")
     as_of = request.as_of or datetime.now(ZoneInfo("Asia/Seoul")).date()
+    if orthodontic_support_question(question):
+        source = orthodontic_support(as_of, request.doc_id)
+        result = insufficient()
+        if source:
+            result = {"status": "answered", "sources": [source], "answer": (
+                "부정교합치 교정은 보험사에서 지원하지 않는 경우에도 본부 직접 의료비 지원 대상에서 제외됩니다. "
+                "보험사 자체 보장 여부는 가입한 보험의 약관과 담보 기준을 확인해 주세요."
+            )}
+        return {**result, "as_of": as_of.isoformat()}
     if housing_limit_question(question):
         versions = []
         for row in active_versions(as_of, request.doc_id):
