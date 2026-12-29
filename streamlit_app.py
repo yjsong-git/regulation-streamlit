@@ -21,7 +21,7 @@ from fastapi import HTTPException
 import streamlit as st
 
 from regulation_agent.app import STOP, Question, approve, ask, compact, document_inventory, register, use_database
-from regulation_agent.feedback import FeedbackStorageError, feedback_report, save_feedback
+from regulation_agent.feedback import NEGATIVE_REASONS, FeedbackStorageError, feedback_report, save_feedback
 from regulation_agent.register_catalog import read_catalog
 from regulation_agent.session_upload import MAX_SESSION_UPLOADS, SessionRegulations
 
@@ -234,7 +234,7 @@ search_path = session_index.path if session_index else database_path
 today = datetime.now(ZoneInfo("Asia/Seoul")).date()
 
 def clear_conversation():
-    for key in ("conversation", "selected_sources", "saved_feedback_ids"):
+    for key in ("conversation", "selected_sources", "saved_feedback_ids", "pending_feedback_id"):
         st.session_state.pop(key, None)
 
 
@@ -253,21 +253,41 @@ def render_answer(answer_id, question, result):
         for number, source in enumerate(result["sources"], 1):
             if st.button(source["title"], key=f"citation-{answer_id}-{number}"):
                 st.session_state.setdefault("selected_sources", {})[answer_id] = source
-        st.caption("👎를 누르면 질문과 답변이 개선 검토용으로 저장됩니다.")
+        st.caption("👎 평가를 제출하면 사유와 함께 질문·답변이 개선 검토용으로 저장됩니다.")
         saved = st.session_state.setdefault("saved_feedback_ids", set())
         if answer_id in saved:
             st.caption("평가를 저장했습니다.")
         else:
             up = st.button("👍 만족", key=f"up-{answer_id}")
             down = st.button("👎 불만족", key=f"down-{answer_id}")
-            if up or down:
+            if down:
+                st.session_state["pending_feedback_id"] = answer_id
+
+            reasons = []
+            submitted = False
+            if st.session_state.get("pending_feedback_id") == answer_id and not up:
+                with st.form(f"negative-feedback-{answer_id}"):
+                    reasons = st.multiselect("불만족 사유 (복수 선택 가능)", list(NEGATIVE_REASONS),
+                                             format_func=NEGATIVE_REASONS.__getitem__)
+                    submitted = st.form_submit_button("불만족 평가 제출")
+                    canceled = st.form_submit_button("취소")
+                if canceled:
+                    st.session_state.pop("pending_feedback_id", None)
+                    st.rerun()
+                if submitted and not reasons:
+                    st.warning("불만족 사유를 하나 이상 선택해 주세요.")
+            if up or (submitted and reasons):
                 try:
-                    save_feedback(answer_id, "up" if up else "down", question, displayed, result)
+                    save_feedback(answer_id, "up" if up else "down", question, displayed, result,
+                                  reasons=reasons)
                 except FeedbackStorageError:
                     st.error("평가를 저장할 수 없습니다. 잠시 뒤 다시 시도해 주세요.")
                 else:
                     saved.add(answer_id)
+                    if st.session_state.get("pending_feedback_id") == answer_id:
+                        st.session_state.pop("pending_feedback_id", None)
                     st.rerun()
+
 
 
 with st.sidebar:
@@ -344,6 +364,11 @@ with st.sidebar:
                     st.error(str(exc))
                 else:
                     st.write(f"만족 {report['counts']['up']}건 · 불만족 {report['counts']['down']}건")
+                    if any(report["negative_reason_counts"].values()):
+                        st.caption("불만족 사유별 건수 · 복수 선택 포함")
+                        for label, count in report["negative_reason_counts"].items():
+                            if count:
+                                st.text(f"{label}  {count}건")
                     st.download_button("불만족 평가 및 집계 다운로드",
                                        data=json.dumps(report, ensure_ascii=False, indent=2),
                                        file_name="regulation-feedback.json", mime="application/json")

@@ -10,6 +10,16 @@ import psycopg
 from psycopg.rows import dict_row
 
 
+NEGATIVE_REASONS = {
+    "wrong_answer": "답변이 틀렸어요",
+    "citation_priority": "인용 원문이나 우선순위가 적절하지 않아요",
+    "missing_caveat": "중요한 조건이나 예외가 빠졌어요",
+    "misunderstood_question": "질문의 의도를 잘못 이해했어요",
+    "no_answer": "필요한 답을 찾지 못했어요",
+    "other": "기타",
+}
+
+
 class FeedbackStorageError(RuntimeError):
     """Feedback could not be stored or read."""
 
@@ -26,6 +36,7 @@ def feedback_database():
             path = Path(os.environ.get("REGULATION_FEEDBACK_DB", "regulation-feedback.sqlite3"))
             with closing(sqlite3.connect(path)) as db, db:
                 db.row_factory = sqlite3.Row
+                db.execute("BEGIN IMMEDIATE")
                 initialize(db)
                 yield db, "?"
     except (sqlite3.Error, psycopg.Error):
@@ -42,15 +53,19 @@ def initialize(db, *, postgres=False):
         rating TEXT NOT NULL CHECK (rating IN ('up', 'down')),
         created_at TEXT NOT NULL,
         question TEXT, answer TEXT, as_of TEXT, model TEXT,
-        source_ids TEXT)""")
+        source_ids TEXT, reasons TEXT)""")
+    columns = {column[0] for column in db.execute("SELECT * FROM feedback LIMIT 0").description}
+    if "reasons" not in columns:
+        db.execute("ALTER TABLE feedback ADD COLUMN reasons TEXT")
 
 
-def save_feedback(answer_id, rating, question, displayed_answer, result):
+def save_feedback(answer_id, rating, question, displayed_answer, result, *, reasons=()):
     down = rating == "down"
+    reasons = list(dict.fromkeys(reason for reason in reasons if reason in NEGATIVE_REASONS)) if down else []
     with feedback_database() as (db, marker):
-        values = ", ".join([marker] * 8)
+        values = ", ".join([marker] * 9)
         db.execute(f"""INSERT INTO feedback
-            (answer_id, rating, created_at, question, answer, as_of, model, source_ids)
+            (answer_id, rating, created_at, question, answer, as_of, model, source_ids, reasons)
             VALUES ({values})
             ON CONFLICT(answer_id) DO NOTHING""", (
                 answer_id, rating, datetime.now(timezone.utc).isoformat(),
@@ -59,6 +74,7 @@ def save_feedback(answer_id, rating, question, displayed_answer, result):
                 (result.get("model") or result.get("requested_model")) if down else None,
                 json.dumps([source["chunk_id"] for source in result["sources"]],
                            ensure_ascii=False) if down else None,
+                json.dumps(reasons) if down else None,
             ))
 
 
@@ -68,11 +84,15 @@ def feedback_report():
         counts.update({row["rating"]: row["total"] for row in db.execute(
             "SELECT rating, count(*) AS total FROM feedback GROUP BY rating")})
         negatives = [dict(row) for row in db.execute("""SELECT created_at, question,
-            answer, as_of, model, source_ids FROM feedback WHERE rating='down'
+            answer, as_of, model, source_ids, reasons FROM feedback WHERE rating='down'
             ORDER BY created_at DESC""")]
+        reason_counts = {label: 0 for label in NEGATIVE_REASONS.values()}
         for entry in negatives:
-            entry["source_ids"] = json.loads(entry["source_ids"])
-    return {"counts": counts, "negative_feedback": negatives}
+            entry["source_ids"] = json.loads(entry["source_ids"] or "[]")
+            entry["reasons"] = [NEGATIVE_REASONS.get(code, code) for code in json.loads(entry["reasons"] or "[]")]
+            for label in entry["reasons"]:
+                reason_counts[label] = reason_counts.get(label, 0) + 1
+    return {"counts": counts, "negative_reason_counts": reason_counts, "negative_feedback": negatives}
 
 
 if __name__ == "__main__":
