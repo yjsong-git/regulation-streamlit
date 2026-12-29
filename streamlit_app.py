@@ -95,7 +95,7 @@ TITLE = "해외사무소 총무(운영 업무) 지원 에이전트"
 st.set_page_config(
     page_title="해외사무소 운영규정 검색",
     page_icon="📘",
-    layout="centered",
+    layout="wide",
 )
 
 st.markdown("""
@@ -107,10 +107,21 @@ st.markdown("""
         visibility: hidden;
     }
 
+    [data-testid="stSidebarCollapsedControl"], [data-testid="stExpandSidebarButton"] {
+        visibility: visible;
+    }
+
+    [data-testid="stSidebar"] { background: #f1f7f7; }
+    [data-testid="stChatMessage"] {
+        border: 1px solid #d9e7e8;
+        border-radius: 14px;
+        padding: 1rem;
+    }
+
     .block-container {
         padding-top: 2rem;
         padding-bottom: 3rem;
-        max-width: 820px;
+        max-width: 1370px;
     }
 
     html, body, [data-testid="stAppViewContainer"], [class*="css"],
@@ -190,15 +201,55 @@ session_index = st.session_state.get("session_index")
 search_path = session_index.path if session_index else database_path
 today = datetime.now(ZoneInfo("Asia/Seoul")).date()
 
-quota = groq_cooldown()
-remaining = max(0, ceil(quota["until"] - monotonic()))
-if remaining:
-    st.warning(f"Groq 사용 한도에 도달해 질문을 잠시 중단했습니다. 약 {remaining:,}초 후 다시 확인하세요.")
-    st.button("한도 상태 다시 확인")
-if st.session_state.pop("show_quota_dialog", False):
-    show_quota_dialog()
-with st.form("question-form"):
-    question = st.text_area("규정 질문", max_chars=1000, disabled=bool(remaining))
+def clear_conversation():
+    for key in ("conversation", "selected_source", "saved_feedback_ids"):
+        st.session_state.pop(key, None)
+
+
+def render_answer(answer_id, question, result):
+    excerpts = [] if result["answer"] else result["sources"][:1]
+    if excerpts and excerpts[0].get("staff_position_topic"):
+        excerpts = result["sources"]
+    displayed = result["answer"] or "\n\n".join(source["excerpt"] for source in excerpts)
+    with st.chat_message("assistant"):
+        model = result.get("model") or result.get("requested_model")
+        st.caption(" · ".join(filter(None, [f"기준일 {result['as_of']}", model])))
+        if result["answer"]:
+            st.text(displayed)
+        else:
+            st.caption("관련 규정 원문 발췌")
+            for source in excerpts:
+                if topic := source.get("staff_position_topic"):
+                    st.markdown(f"**{topic}**")
+                st.html(highlighted_excerpt(source, question))
+        for number, source in enumerate(result["sources"], 1):
+            locator = source.get("article_no") or (
+                f"PDF {source['page_start']}쪽" if source.get("page_start") else source["title"]
+            )
+            paragraph = source.get("paragraph")
+            label = f"근거 {number} · {locator}" + (f" {paragraph}" if paragraph else "")
+            if st.button(label, key=f"citation-{answer_id}-{number}"):
+                st.session_state["selected_source"] = (question, source)
+        st.caption("👎를 누르면 질문과 답변이 개선 검토용으로 저장됩니다.")
+        saved = st.session_state.setdefault("saved_feedback_ids", set())
+        if answer_id in saved:
+            st.caption("평가를 저장했습니다.")
+        else:
+            up = st.button("👍 만족", key=f"up-{answer_id}")
+            down = st.button("👎 불만족", key=f"down-{answer_id}")
+            if up or down:
+                try:
+                    save_feedback(answer_id, "up" if up else "down", question, displayed, result)
+                except FeedbackStorageError:
+                    st.error("평가를 저장할 수 없습니다. 잠시 뒤 다시 시도해 주세요.")
+                else:
+                    saved.add(answer_id)
+                    st.rerun()
+
+
+with st.sidebar:
+    st.subheader("업무 메뉴")
+    st.button("＋ 새 질문", type="primary", on_click=clear_conversation)
     as_of = st.date_input("기준일", value=today)
     use_groq = st.checkbox("Groq으로 답변 생성", value=groq_enabled and not session_index,
                            disabled=not groq_enabled,
@@ -207,152 +258,140 @@ with st.form("question-form"):
         st.caption("세션 업로드 규정이 적용됩니다. Groq을 선택하면 질문과 검색된 발췌문이 외부로 전송됩니다.")
     if missing:
         st.caption("Groq 사용에 필요한 설정 · " + ", ".join(missing))
-    submitted = st.form_submit_button("답변 보기", type="primary", disabled=bool(remaining))
 
-if submitted:
-    st.session_state.pop("rated_answer", None)
-    if quota["until"] > monotonic():
-        st.session_state["show_quota_dialog"] = True
-        st.rerun()
-    if len(question.strip()) < 2:
-        st.warning("질문을 두 글자 이상 입력하세요.")
-    else:
-        with st.spinner("규정 근거를 확인하고 있습니다."), use_database(search_path):
-            request = Question(question=question, as_of=as_of,
-                               mode="groq" if use_groq and groq_enabled else "search")
-            try:
-                result = ask(request)
-            except HTTPException as exc:
-                if exc.status_code == 429:
-                    delay = retry_delay((exc.headers or {}).get("Retry-After"))
-                    quota["until"] = max(quota["until"], monotonic() + delay)
-                    st.session_state["show_quota_dialog"] = True
-                    st.rerun()
-                st.warning(f"{exc.detail} 근거 패널에서 검색된 원문을 확인할 수 있습니다.")
-                result = ask(Question(question=question, as_of=as_of))
+    with st.expander("참고 규정 및 시행일", expanded=False):
+        st.caption(f"조회 기준일 {as_of.isoformat()} · 검토 대기 문서는 검색과 답변에 사용하지 않습니다.")
+        with use_database(search_path):
+            inventory = document_inventory(as_of, include_ids=True)
+        titles = {row["doc_id"]: row["문서명"] for row in inventory}
+        for row in inventory:
+            st.text(f"{row['문서명']}\n{row['시행일']} · {row['상태']}")
+            if row["날짜 확인 근거"]:
+                st.caption(row["날짜 확인 근거"])
 
-        st.session_state["rated_answer"] = (uuid4().hex, question, result)
-
-if current_answer := st.session_state.get("rated_answer"):
-    answer_id, answered_question, result = current_answer
-    excerpts = [] if result["answer"] else result["sources"][:1]
-    if excerpts and excerpts[0].get("staff_position_topic"):
-        excerpts = result["sources"]
-    displayed_answer = result["answer"] or "\n\n".join(source["excerpt"] for source in excerpts)
-    answer_panel, sources_panel = st.columns(2, gap="large")
-    with answer_panel:
-        st.subheader("답변")
-        if result.get("model"):
-            st.caption(f"Groq 응답 모델 · {result['model']}")
-        elif result.get("requested_model"):
-            st.caption(f"Groq 요청 모델 · {result['requested_model']} (응답 모델 ID 미제공)")
-        if result["answer"]:
-            st.text(result["answer"])
-        else:
-            st.caption("질문과 직접 관련된 규정 원문 발췌")
-            for source in excerpts:
-                if topic := source.get("staff_position_topic"):
-                    st.markdown(f"**{topic}**")
-                st.html(highlighted_excerpt(source, answered_question))
-                if source["excerpt_truncated"]:
-                    st.caption("조건과 예외는 근거 규정 패널에서 원문을 확인하세요.")
-    with sources_panel:
-        if result["sources"]:
-            st.subheader("근거 규정")
-        for source in result["sources"]:
-            label = " · ".join(filter(None, [source["title"], source["article_no"], source.get("paragraph")]))
-            with st.expander(label):
-                st.caption(f"시행일 {source['effective_date']}")
-                if source["page_start"]:
-                    st.caption(f"PDF {source['page_start']}–{source['page_end']}페이지")
-                st.html(highlighted_excerpt(source, answered_question))
-                if source["excerpt_truncated"]:
-                    st.caption("이 발췌문은 원문 일부입니다.")
-
-    with answer_panel:
-        st.caption("이 답변이 도움이 되었나요? 👎를 누르면 질문과 답변이 개선 검토용으로 저장됩니다.")
-        if st.session_state.get("saved_feedback") == answer_id:
-            st.success("평가를 저장했습니다.")
-        else:
-            positive, negative = st.columns(2)
-            up = positive.button("👍 만족", key=f"up-{answer_id}")
-            down = negative.button("👎 불만족", key=f"down-{answer_id}")
-            if up or down:
+    with st.expander("최신 규정 업로드"):
+        st.caption("이 세션에서만 적용됩니다. 한글 문서는 HWPX로 저장해 올려주세요. 스캔 PDF는 미리 OCR이 필요합니다.")
+        if message := st.session_state.pop("upload_message", None):
+            st.success(message[0])
+            for warning in message[1]:
+                st.warning(warning)
+        upload_count = session_index.count if session_index else 0
+        with st.form("upload-regulation", clear_on_submit=True):
+            uploaded = st.file_uploader("규정 파일 · 최대 10MB", type=["hwpx", "pdf"])
+            replacement = st.selectbox("적용 방식", [None, *titles],
+                                       format_func=lambda key: f"개정본 · {titles[key]}" if key else "새 문서 추가")
+            kind = st.radio("문서 종류", ["regulation", "manual"], horizontal=True,
+                            format_func=lambda value: "규정·지침" if value == "regulation" else "매뉴얼")
+            revision = st.date_input("개정일 (비워 두면 파일명에서 확인)", value=None, min_value=date(1900, 1, 1),
+                                      max_value=date(2100, 12, 31))
+            add_document = st.form_submit_button("세션에 등록", disabled=upload_count >= MAX_SESSION_UPLOADS)
+        st.caption(f"이 세션에 등록한 문서 {upload_count}/{MAX_SESSION_UPLOADS}")
+        if session_index and st.button("세션 업로드 모두 지우기"):
+            st.session_state.pop("session_index").close()
+            st.session_state.pop("groq-with-upload", None)
+            clear_conversation()
+            st.rerun()
+        if add_document:
+            if not uploaded:
+                st.warning("규정 파일을 선택하세요.")
+            else:
+                index = session_index or SessionRegulations(database_path)
                 try:
-                    save_feedback(answer_id, "up" if up else "down",
-                                  answered_question, displayed_answer, result)
-                except FeedbackStorageError:
-                    st.error("평가를 저장할 수 없습니다. 잠시 뒤 다시 시도해 주세요.")
+                    with st.spinner("문서를 전처리하고 있습니다."):
+                        title, count, warnings = index.add(
+                            uploaded.name, uploaded.getbuffer(), revision, kind, replacement)
+                except (ValueError, OSError, RuntimeError, BadZipFile, ParseError, DefusedXmlException) as exc:
+                    if not session_index:
+                        index.close()
+                    st.error(f"등록하지 못했습니다. {exc}")
                 else:
-                    st.session_state["saved_feedback"] = answer_id
+                    st.session_state["session_index"] = index
+                    clear_conversation()
+                    st.session_state["upload_message"] = (f"{title} · {count}개 청크 등록", warnings)
                     st.rerun()
 
 
-with st.expander("참고 규정 및 시행일", expanded=True):
-    st.caption(f"조회 기준일 {as_of.isoformat()} · 검토 대기 문서는 검색과 답변에 사용하지 않습니다.")
-    with use_database(search_path):
-        inventory = document_inventory(as_of, include_ids=True)
-    titles = {row["doc_id"]: row["문서명"] for row in inventory}
-    st.dataframe([{key: value for key, value in row.items() if key != "doc_id"}
-                  for row in inventory], hide_index=True)
+    if admin_password := os.getenv("FEEDBACK_ADMIN_PASSWORD"):
+        with st.expander("답변 평가 관리"):
+            password = st.text_input("관리자 비밀번호", type="password", key="feedback-admin-password")
+            if password and compare_digest(password.encode(), admin_password.encode()):
+                try:
+                    report = feedback_report()
+                except FeedbackStorageError as exc:
+                    st.error(str(exc))
+                else:
+                    st.write(f"만족 {report['counts']['up']}건 · 불만족 {report['counts']['down']}건")
+                    st.download_button("불만족 평가 및 집계 다운로드",
+                                       data=json.dumps(report, ensure_ascii=False, indent=2),
+                                       file_name="regulation-feedback.json", mime="application/json")
+            elif password:
+                st.error("관리자 비밀번호를 확인하세요.")
 
-with st.expander("최신 규정 업로드"):
-    st.caption("이 세션에서만 적용됩니다. 한글 문서는 HWPX로 저장해 올려주세요. 스캔 PDF는 미리 OCR이 필요합니다.")
-    if message := st.session_state.pop("upload_message", None):
-        st.success(message[0])
-        for warning in message[1]:
-            st.warning(warning)
-    upload_count = session_index.count if session_index else 0
-    with st.form("upload-regulation", clear_on_submit=True):
-        uploaded = st.file_uploader("규정 파일 · 최대 10MB", type=["hwpx", "pdf"])
-        replacement = st.selectbox("적용 방식", [None, *titles],
-                                   format_func=lambda key: f"개정본 · {titles[key]}" if key else "새 문서 추가")
-        kind = st.radio("문서 종류", ["regulation", "manual"], horizontal=True,
-                        format_func=lambda value: "규정·지침" if value == "regulation" else "매뉴얼")
-        revision = st.date_input("개정일 (비워 두면 파일명에서 확인)", value=None, min_value=date(1900, 1, 1),
-                                  max_value=date(2100, 12, 31))
-        add_document = st.form_submit_button("세션에 등록", disabled=upload_count >= MAX_SESSION_UPLOADS)
-    st.caption(f"이 세션에 등록한 문서 {upload_count}/{MAX_SESSION_UPLOADS}")
-    if session_index and st.button("세션 업로드 모두 지우기"):
-        st.session_state.pop("session_index").close()
-        st.session_state.pop("groq-with-upload", None)
-        st.session_state.pop("rated_answer", None)
-        st.rerun()
-    if add_document:
-        if not uploaded:
-            st.warning("규정 파일을 선택하세요.")
+quota = groq_cooldown()
+remaining = max(0, ceil(quota["until"] - monotonic()))
+if st.session_state.pop("show_quota_dialog", False):
+    show_quota_dialog()
+
+conversation = st.session_state.setdefault("conversation", [])
+chat, evidence = st.columns([2, 1], gap="large")
+with chat:
+    st.subheader("질문과 답변")
+    thread = st.container()
+    if remaining:
+        st.warning(f"Groq 사용 한도에 도달했습니다. 약 {remaining:,}초 후 다시 확인하세요.")
+        st.button("한도 상태 다시 확인")
+    question = st.chat_input("해외사무소 운영 규정을 질문하세요", max_chars=1000,
+                             disabled=bool(remaining))
+    if question:
+        if quota["until"] > monotonic():
+            st.session_state["show_quota_dialog"] = True
+            st.rerun()
+        if len(question.strip()) < 2:
+            st.warning("질문을 두 글자 이상 입력하세요.")
         else:
-            index = session_index or SessionRegulations(database_path)
-            try:
-                with st.spinner("문서를 전처리하고 있습니다."):
-                    title, count, warnings = index.add(
-                        uploaded.name, uploaded.getbuffer(), revision, kind, replacement)
-            except (ValueError, OSError, RuntimeError, BadZipFile, ParseError, DefusedXmlException) as exc:
-                if not session_index:
-                    index.close()
-                st.error(f"등록하지 못했습니다. {exc}")
+            with st.spinner("규정 근거를 확인하고 있습니다."), use_database(search_path):
+                request = Question(question=question, as_of=as_of,
+                                   mode="groq" if use_groq and groq_enabled else "search")
+                try:
+                    result = ask(request)
+                except HTTPException as exc:
+                    if exc.status_code == 429:
+                        delay = retry_delay((exc.headers or {}).get("Retry-After"))
+                        quota["until"] = max(quota["until"], monotonic() + delay)
+                        st.session_state["show_quota_dialog"] = True
+                        st.rerun()
+                    st.warning(f"{exc.detail} 검색된 원문을 표시합니다.")
+                    result = ask(Question(question=question, as_of=as_of))
+            conversation.append((uuid4().hex, question, result))
+            if result["sources"]:
+                st.session_state["selected_source"] = (question, result["sources"][0])
             else:
-                st.session_state["session_index"] = index
-                st.session_state.pop("rated_answer", None)
-                st.session_state["upload_message"] = (f"{title} · {count}개 청크 등록", warnings)
-                st.rerun()
+                st.session_state.pop("selected_source", None)
+    with thread:
+        if not conversation:
+            st.info("예시 질문: 사무소에 현금을 얼마까지 보관할 수 있나요?")
+        for answer_id, question_text, response in conversation:
+            with st.chat_message("user"):
+                st.text(question_text)
+            render_answer(answer_id, question_text, response)
 
-
-if admin_password := os.getenv("FEEDBACK_ADMIN_PASSWORD"):
-    with st.expander("답변 평가 관리"):
-        password = st.text_input("관리자 비밀번호", type="password", key="feedback-admin-password")
-        if password and compare_digest(password.encode(), admin_password.encode()):
-            try:
-                report = feedback_report()
-            except FeedbackStorageError as exc:
-                st.error(str(exc))
-            else:
-                st.write(f"만족 {report['counts']['up']}건 · 불만족 {report['counts']['down']}건")
-                st.download_button("불만족 평가 및 집계 다운로드",
-                                   data=json.dumps(report, ensure_ascii=False, indent=2),
-                                   file_name="regulation-feedback.json", mime="application/json")
-        elif password:
-            st.error("관리자 비밀번호를 확인하세요.")
+with evidence:
+    st.subheader("인용 원문")
+    if selected := st.session_state.get("selected_source"):
+        question_text, source = selected
+        with st.container(border=True):
+            st.markdown("**" + source["title"].replace("*", "\\*") + "**")
+            locator = " ".join(filter(None, [source["article_no"], source.get("paragraph")]))
+            if locator:
+                st.caption(locator)
+            st.caption(f"시행일 {source['effective_date']}")
+            if source["page_start"]:
+                st.caption(f"PDF {source['page_start']}–{source['page_end']}페이지")
+            st.html(highlighted_excerpt(source, question_text))
+            if source["excerpt_truncated"]:
+                st.caption("이 발췌문은 원문 일부입니다.")
+    else:
+        st.caption("답변의 근거 버튼을 선택하면 해당 조항이 여기에 표시됩니다.")
 
 
 st.divider()
