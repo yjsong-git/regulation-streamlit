@@ -61,3 +61,13 @@ python -m regulation_agent.register_catalog regulations/catalog.json
 관리자만 결과를 내려받도록 Streamlit Secrets에 충분히 긴 무작위 `FEEDBACK_ADMIN_PASSWORD`를 지정합니다. 앱의 **답변 평가 관리**에서 비밀번호를 입력하면 집계와 불만족 사례를 JSON으로 내려받을 수 있습니다. 관리자 셸에서는 `python -m regulation_agent.feedback`로 같은 보고서를 확인합니다.
 
 기본 파일은 `regulation-feedback.sqlite3`입니다. 서버가 읽고 쓸 수 있는 영구 볼륨이 있다면 `REGULATION_FEEDBACK_DB`에 파일 경로를 지정합니다. Streamlit Community Cloud의 로컬 파일은 재배포나 환경 교체 시 보존이 보장되지 않으므로 보고서를 정기적으로 내려받습니다. DB와 보고서는 개인정보 또는 내부 정보를 포함할 수 있으므로 저장소에 커밋하지 않습니다.
+
+### Neon Free에 만족도 저장
+
+Neon 콘솔에서 Free 프로젝트를 만든 뒤 **Connect → Pooled connection**의 PostgreSQL URL을 복사합니다. Streamlit 앱의 **Settings → Secrets** 최상위에 아래 값을 추가합니다.
+
+```toml
+REGULATION_FEEDBACK_DATABASE_URL = "postgresql://USER:PASSWORD@HOST/neondb?sslmode=require"
+```
+
+실제 URL은 GitHub나 채팅에 공유하지 않습니다. 앱은 첫 평가 저장 또는 관리자 보고서 조회 시 테이블을 생성합니다. 테이블 생성과 저장에 사용할 전용 DB 또는 역할을 사용합니다. URL을 미설정하면 기존 SQLite에 저장하고, URL이 설정됐지만 연결에 실패하면 저장 오류를 표시합니다. 기존 SQLite 기록은 자동으로 이전되지 않으므로 전환 전에 관리자 보고서를 내려받습니다.

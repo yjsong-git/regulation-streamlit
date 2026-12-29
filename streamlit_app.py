@@ -8,7 +8,6 @@ from math import ceil
 import os
 from pathlib import Path
 import re
-import sqlite3
 from tempfile import TemporaryDirectory
 from time import monotonic
 from uuid import uuid4
@@ -22,7 +21,7 @@ from fastapi import HTTPException
 import streamlit as st
 
 from regulation_agent.app import STOP, Question, approve, ask, compact, document_inventory, register, use_database
-from regulation_agent.feedback import feedback_report, save_feedback
+from regulation_agent.feedback import FeedbackStorageError, feedback_report, save_feedback
 from regulation_agent.register_catalog import read_catalog
 from regulation_agent.session_upload import MAX_SESSION_UPLOADS, SessionRegulations
 
@@ -277,7 +276,7 @@ if current_answer := st.session_state.get("rated_answer"):
                 try:
                     save_feedback(answer_id, "up" if up else "down",
                                   answered_question, displayed_answer, result)
-                except sqlite3.Error:
+                except FeedbackStorageError:
                     st.error("평가를 저장할 수 없습니다. 잠시 뒤 다시 시도해 주세요.")
                 else:
                     st.session_state["saved_feedback"] = answer_id
@@ -338,11 +337,15 @@ if admin_password := os.getenv("FEEDBACK_ADMIN_PASSWORD"):
     with st.expander("답변 평가 관리"):
         password = st.text_input("관리자 비밀번호", type="password", key="feedback-admin-password")
         if password and compare_digest(password.encode(), admin_password.encode()):
-            report = feedback_report()
-            st.write(f"만족 {report['counts']['up']}건 · 불만족 {report['counts']['down']}건")
-            st.download_button("불만족 평가 및 집계 다운로드",
-                               data=json.dumps(report, ensure_ascii=False, indent=2),
-                               file_name="regulation-feedback.json", mime="application/json")
+            try:
+                report = feedback_report()
+            except FeedbackStorageError as exc:
+                st.error(str(exc))
+            else:
+                st.write(f"만족 {report['counts']['up']}건 · 불만족 {report['counts']['down']}건")
+                st.download_button("불만족 평가 및 집계 다운로드",
+                                   data=json.dumps(report, ensure_ascii=False, indent=2),
+                                   file_name="regulation-feedback.json", mime="application/json")
         elif password:
             st.error("관리자 비밀번호를 확인하세요.")
 
