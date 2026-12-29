@@ -247,7 +247,8 @@ def render_answer(answer_id, question, result):
         model = result.get("model") or result.get("requested_model")
         st.caption(" · ".join(filter(None, [f"기준일 {result['as_of']}", model])))
         if not result["answer"]:
-            st.caption("관련 문장 발췌 · 세부 조건은 인용 원문에서 확인하세요.")
+            st.caption("FAQ 답변 발췌" if excerpts and excerpts[0].get("reference_answer") else
+                       "관련 문장 발췌 · 세부 조건은 인용 원문에서 확인하세요.")
         st.text(displayed)
         for number, source in enumerate(result["sources"], 1):
             if st.button(source["title"], key=f"citation-{answer_id}-{number}"):

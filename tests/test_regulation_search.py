@@ -159,3 +159,25 @@ class RegulationSearchTests(unittest.TestCase):
                     self.assertEqual(source["reference_answer"], qa["answer"])
                     self.assertTrue(qa["answer"])
                     self.assertIn(qa["question"], source["excerpt"])
+
+    def test_faq_answer_rejects_question_echo_from_groq(self):
+        from regulation_agent.app import generate
+
+        question = "가족수당은 언제 지급되나요?"
+        faq_answer = "부임한 달의 다음 달부터 지급합니다."
+        faq = {
+            "title": "업무 FAQ", "article_no": None, "excerpt": f"Q. {question}\nA. {faq_answer}",
+            "excerpt_truncated": False, "reference_question": question, "reference_answer": faq_answer,
+        }
+        with patch("regulation_agent.app.groq_json",
+                   return_value=({"answer": f"Q. {question}", "source_ids": [1]}, "mock")) as model:
+            result = generate(question, [faq], "test", "test")
+            self.assertEqual(result["status"], "search_results")
+            self.assertIsNone(result["answer"])
+            self.assertEqual(result["sources"][0]["reference_answer"], faq_answer)
+            self.assertEqual(model.call_args.args[0]["sources"][0]["excerpt"], faq_answer)
+        summary = "부임 다음 달부터입니다."
+        with patch("regulation_agent.app.groq_json",
+                   return_value=({"answer": summary, "source_ids": [1]}, "mock")):
+            result = generate(question, [faq], "test", "test")
+            self.assertEqual(result["answer"], summary)
