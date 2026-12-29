@@ -48,3 +48,52 @@ class RegulationSearchTests(unittest.TestCase):
             self.assertEqual([s["article_no"] for s in search("현지직원 영문 직함", today)], ["제5조"])
             self.assertEqual(search("현지직원 해고 제19조", today, "overseas-local-staff")[0]["article_no"],
                              "제19조")
+
+
+    def test_groq_expansion_is_optional_and_preserves_original_question(self):
+        import json
+        import httpx
+        from fastapi import HTTPException
+        from regulation_agent.app import GROQ_URL, Question, ask
+
+        catalog = Path(__file__).resolve().parents[1] / "regulations" / "catalog.json"
+        with TemporaryDirectory() as temp, patch.dict(os.environ, {
+            "REGULATION_DB": str(Path(temp) / "test.sqlite"),
+            "GROQ_API_KEY": "fake", "GROQ_MODEL": "fake",
+        }):
+            for manifest in read_catalog(catalog):
+                register(manifest)
+                doc = manifest["document"]
+                if doc["effective_date"]:
+                    approve(doc["doc_id"], doc["version_id"], date.fromisoformat(doc["effective_date"]))
+
+            def reply(body):
+                return httpx.Response(200, request=httpx.Request("POST", GROQ_URL), json={
+                    "model": "test-model", "choices": [{"message": {"content": json.dumps(body)}}],
+                })
+
+            question = Question(question="차 쓴 내역 어떻게 남겨?", as_of=date(2026, 12, 24),
+                                mode="groq", doc_id="overseas-vehicles")
+            expansion = reply({"terms": ["운행일지", "차량운행일지", "제900조"]})
+            answer = reply({"answer": "운행일지를 작성합니다.", "source_ids": [1]})
+            with patch("regulation_agent.app.httpx.post", side_effect=[expansion, answer]) as post:
+                result = ask(question)
+                self.assertEqual(result["sources"][0]["article_no"], "제16조")
+                first, second = [json.loads(call.kwargs["json"]["messages"][1]["content"])
+                                 for call in post.call_args_list]
+                self.assertEqual(first, {"question": question.question})
+                self.assertEqual(second["question"], question.question)
+
+            direct = question.model_copy(update={"question": "제16조"})
+            with patch("regulation_agent.app.httpx.post", return_value=answer) as post:
+                self.assertEqual(ask(direct)["status"], "answered")
+                self.assertEqual(post.call_count, 1)
+
+            limited = httpx.Response(429, headers={"Retry-After": "120"},
+                                     request=httpx.Request("POST", GROQ_URL))
+            with patch("regulation_agent.app.httpx.post", return_value=limited) as post:
+                with self.assertRaises(HTTPException) as caught:
+                    ask(question)
+                self.assertEqual(caught.exception.status_code, 429)
+                self.assertEqual(caught.exception.headers["Retry-After"], "120")
+                self.assertEqual(post.call_count, 1)
