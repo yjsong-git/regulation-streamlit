@@ -235,7 +235,10 @@ if submitted:
 
 if current_answer := st.session_state.get("rated_answer"):
     answer_id, answered_question, result = current_answer
-    displayed_answer = result["answer"] or result["sources"][0]["excerpt"]
+    excerpts = [] if result["answer"] else result["sources"][:1]
+    if excerpts and excerpts[0].get("staff_position_topic"):
+        excerpts = result["sources"]
+    displayed_answer = result["answer"] or "\n\n".join(source["excerpt"] for source in excerpts)
     answer_panel, sources_panel = st.columns(2, gap="large")
     with answer_panel:
         st.subheader("답변")
@@ -246,11 +249,13 @@ if current_answer := st.session_state.get("rated_answer"):
         if result["answer"]:
             st.text(result["answer"])
         else:
-            source = result["sources"][0]
-            st.caption("검색 순위가 가장 높은 규정의 원문 발췌")
-            st.html(highlighted_excerpt(source, answered_question))
-            if source["excerpt_truncated"]:
-                st.caption("조건과 예외는 근거 규정 패널에서 원문을 확인하세요.")
+            st.caption("질문과 직접 관련된 규정 원문 발췌")
+            for source in excerpts:
+                if topic := source.get("staff_position_topic"):
+                    st.markdown(f"**{topic}**")
+                st.html(highlighted_excerpt(source, answered_question))
+                if source["excerpt_truncated"]:
+                    st.caption("조건과 예외는 근거 규정 패널에서 원문을 확인하세요.")
     with sources_panel:
         if result["sources"]:
             st.subheader("근거 규정")

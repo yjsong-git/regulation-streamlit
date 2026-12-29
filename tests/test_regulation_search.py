@@ -40,3 +40,11 @@ class RegulationSearchTests(unittest.TestCase):
                              "overseas-manual")
             self.assertTrue(search("공용차량 운행일지 작성 방식", today))
             self.assertEqual(search("제9조의 2", today)[0]["article_no"], "제9조의2")
+
+            for question in ("현지직원 직급 또는 직함", "현지 직원의 직함이 궁금해요"):
+                with self.subTest(question=question):
+                    self.assertEqual([s["article_no"] for s in search(question, today)],
+                                     ["제4조", "제5조", "제33조"])
+            self.assertEqual([s["article_no"] for s in search("현지직원 영문 직함", today)], ["제5조"])
+            self.assertEqual(search("현지직원 해고 제19조", today, "overseas-local-staff")[0]["article_no"],
+                             "제19조")
