@@ -65,3 +65,41 @@ def record_groq_usage(model, response):
 def latest_groq_usage(model):
     with _lock:
         return _latest.get(model)
+
+
+@dataclass(frozen=True)
+class Failure:
+    received_at: datetime
+    stage: str
+    status: int | None
+    code: str
+
+
+_failures = {}
+
+
+def record_groq_failure(model, stage, code, status=None):
+    failure = Failure(datetime.now(timezone.utc), stage, status, code)
+    with _lock:
+        _failures[model] = failure
+
+
+def latest_groq_failure(model):
+    with _lock:
+        return _failures.get(model)
+
+
+def groq_error_code(response):
+    """Extract a structured identifier, without retaining messages or response bodies."""
+    try:
+        payload = response.json()
+    except ValueError:
+        return None
+    error = payload.get("error") if isinstance(payload, dict) else None
+    if not isinstance(error, dict):
+        return None
+    for field in ("code", "type"):
+        value = error.get(field)
+        if isinstance(value, str) and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]{0,59}", value):
+            return value
+    return None

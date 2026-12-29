@@ -21,7 +21,7 @@ from fastapi import HTTPException
 import streamlit as st
 
 from regulation_agent.app import STOP, Question, approve, ask, compact, document_inventory, register, use_database
-from regulation_agent.groq_usage import latest_groq_usage
+from regulation_agent.groq_usage import latest_groq_failure, latest_groq_usage
 from regulation_agent.feedback import NEGATIVE_REASONS, FeedbackStorageError, feedback_report, save_feedback
 from regulation_agent.register_catalog import read_catalog
 from regulation_agent.session_upload import MAX_SESSION_UPLOADS, SessionRegulations
@@ -60,7 +60,7 @@ def retry_delay(value):
     return 60
 
 
-@st.dialog("Groq 사용 한도에 도달했습니다")
+@st.dialog("Groq 사용 한도에 도달했습니다 (HTTP 429)")
 def show_quota_dialog():
     st.write("현재 새 질문을 받을 수 없습니다. 사용 한도가 회복된 뒤 다시 시도해 주세요.")
     if st.button("확인", key="quota-dialog-confirm"):
@@ -237,6 +237,13 @@ today = datetime.now(ZoneInfo("Asia/Seoul")).date()
 def render_groq_usage():
     st.subheader("Groq 잔여 한도")
     model = os.getenv("GROQ_MODEL", "").strip()
+    failure = latest_groq_failure(model)
+    if failure:
+        st.caption("최근 Groq 오류")
+        when = failure.received_at.astimezone(ZoneInfo("Asia/Seoul")).strftime("%Y-%m-%d %H:%M:%S KST")
+        stage = "질문 분석" if failure.stage == "analysis" else "답변 생성"
+        status = f"HTTP {failure.status}" if failure.status is not None else "HTTP 상태 없음"
+        st.text(f"{when}\n{stage} · {model}\n{status} · {failure.code}")
     snapshot = latest_groq_usage(model)
     if not snapshot:
         st.caption("현재 앱에서 수신한 Groq 한도 정보가 없습니다. Groq 호출이 발생하면 표시됩니다.")

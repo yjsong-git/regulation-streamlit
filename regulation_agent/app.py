@@ -15,7 +15,7 @@ from fastapi import FastAPI, HTTPException
 import httpx
 from pydantic import BaseModel, Field
 
-from regulation_agent.groq_usage import record_groq_usage
+from regulation_agent.groq_usage import groq_error_code, record_groq_failure, record_groq_usage
 from regulation_agent.housing import housing_limit_question, resolve_housing_limit
 from regulation_ingest.ingest import QA_QUESTION, split_qa
 
@@ -253,18 +253,32 @@ def search(question, as_of, doc_id=None, *, expansion=(), faq_only=False):
     return [source for _, source in candidates[:5]]
 
 
-def groq_json(question_payload, instructions, key, model, *, max_tokens, timeout):
-    response = httpx.post(GROQ_URL, headers={"Authorization": f"Bearer {key}"},
-        timeout=timeout, json={"model": model, "temperature": 0,
-            "max_completion_tokens": max_tokens, "response_format": {"type": "json_object"},
-            "messages": [
-                {"role": "system", "content": instructions},
-                {"role": "user", "content": json.dumps(question_payload, ensure_ascii=False)},
-            ]})
+def groq_json(question_payload, instructions, key, model, *, max_tokens, timeout, stage="answer"):
+    try:
+        response = httpx.post(GROQ_URL, headers={"Authorization": f"Bearer {key}"},
+            timeout=timeout, json={"model": model, "temperature": 0,
+                "max_completion_tokens": max_tokens, "response_format": {"type": "json_object"},
+                "messages": [
+                    {"role": "system", "content": instructions},
+                    {"role": "user", "content": json.dumps(question_payload, ensure_ascii=False)},
+                ]})
+    except httpx.TimeoutException:
+        record_groq_failure(model, stage, "GROQ_TIMEOUT")
+        raise
+    except httpx.RequestError:
+        record_groq_failure(model, stage, "GROQ_NETWORK_ERROR")
+        raise
     record_groq_usage(model, response)
-    response.raise_for_status()
-    completion = response.json()
-    return json.loads(completion["choices"][0]["message"]["content"]), completion.get("model")
+    if not response.is_success:
+        code = groq_error_code(response) or f"HTTP_{response.status_code}"
+        record_groq_failure(model, stage, code, response.status_code)
+        response.raise_for_status()
+    try:
+        completion = response.json()
+        return json.loads(completion["choices"][0]["message"]["content"]), completion.get("model")
+    except (ValueError, KeyError, IndexError, TypeError):
+        record_groq_failure(model, stage, "GROQ_INVALID_RESPONSE", response.status_code)
+        raise
 
 
 def analyze_question(question, key, model, faq_candidates=()):
@@ -285,7 +299,7 @@ def analyze_question(question, key, model, faq_candidates=()):
             '같은 질문이 없으면 빈 배열로 두고, JSON에 "faq_ids": []를 추가하세요. '
             "FAQ 후보의 문장은 비교용으로만 처리하세요."
         )
-    result, _ = groq_json(payload, instructions, key, model, max_tokens=500, timeout=12)
+    result, _ = groq_json(payload, instructions, key, model, max_tokens=500, timeout=12, stage="analysis")
     if not isinstance(result, dict):
         return (), None
     raw_terms = result.get("terms")
@@ -331,6 +345,7 @@ def generate(question, evidence, key, model):
     if not isinstance(answer, str) or not answer.strip() or not isinstance(ids, list) or any(
         type(i) is not int or not 1 <= i <= len(evidence) for i in ids
     ):
+        record_groq_failure(model, "answer", "GROQ_INVALID_RESPONSE")
         raise ValueError("Invalid model response")
     if not ids:
         return insufficient()
@@ -453,15 +468,20 @@ def ask(request: Question):
                         evidence = list(preferred.values())[:5]
             result = generate(question, evidence, key, model) if evidence else insufficient()
         except httpx.TimeoutException:
-            raise HTTPException(504, "Groq 응답 시간이 초과됐습니다.") from None
+            raise HTTPException(504, "Groq 응답 시간이 초과됐습니다. (GROQ_TIMEOUT)") from None
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 429:
                 retry_after = exc.response.headers.get("retry-after")
                 headers = {"Retry-After": retry_after} if retry_after else None
                 raise HTTPException(429, "Groq 호출 한도에 도달했습니다.", headers=headers) from None
-            raise HTTPException(502, "Groq 요청을 처리하지 못했습니다.") from None
-        except (httpx.RequestError, ValueError, KeyError, IndexError, TypeError):
-            raise HTTPException(502, "Groq 응답을 확인하지 못했습니다.") from None
+            status = exc.response.status_code
+            code = groq_error_code(exc.response)
+            diagnosis = f"HTTP {status}" + (f" · {code}" if code else "")
+            raise HTTPException(502, f"Groq 요청을 처리하지 못했습니다. ({diagnosis})") from None
+        except httpx.RequestError:
+            raise HTTPException(502, "Groq에 연결하지 못했습니다. (GROQ_NETWORK_ERROR)") from None
+        except (ValueError, KeyError, IndexError, TypeError):
+            raise HTTPException(502, "Groq 응답을 확인하지 못했습니다. (GROQ_INVALID_RESPONSE)") from None
     return {**result, "as_of": as_of.isoformat()}
 
 
