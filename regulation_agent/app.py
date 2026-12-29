@@ -15,6 +15,7 @@ from fastapi import FastAPI, HTTPException
 import httpx
 from pydantic import BaseModel, Field
 
+from regulation_agent.groq_usage import record_groq_usage
 from regulation_agent.housing import housing_limit_question, resolve_housing_limit
 from regulation_ingest.ingest import QA_QUESTION, split_qa
 
@@ -260,6 +261,7 @@ def groq_json(question_payload, instructions, key, model, *, max_tokens, timeout
                 {"role": "system", "content": instructions},
                 {"role": "user", "content": json.dumps(question_payload, ensure_ascii=False)},
             ]})
+    record_groq_usage(model, response)
     response.raise_for_status()
     completion = response.json()
     return json.loads(completion["choices"][0]["message"]["content"]), completion.get("model")

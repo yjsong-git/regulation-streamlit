@@ -21,6 +21,7 @@ from fastapi import HTTPException
 import streamlit as st
 
 from regulation_agent.app import STOP, Question, approve, ask, compact, document_inventory, register, use_database
+from regulation_agent.groq_usage import latest_groq_usage
 from regulation_agent.feedback import NEGATIVE_REASONS, FeedbackStorageError, feedback_report, save_feedback
 from regulation_agent.register_catalog import read_catalog
 from regulation_agent.session_upload import MAX_SESSION_UPLOADS, SessionRegulations
@@ -233,6 +234,27 @@ session_index = st.session_state.get("session_index")
 search_path = session_index.path if session_index else database_path
 today = datetime.now(ZoneInfo("Asia/Seoul")).date()
 
+def render_groq_usage():
+    st.subheader("Groq 잔여 한도")
+    model = os.getenv("GROQ_MODEL", "").strip()
+    snapshot = latest_groq_usage(model)
+    if not snapshot:
+        st.caption("현재 앱에서 수신한 Groq 한도 정보가 없습니다. Groq 호출이 발생하면 표시됩니다.")
+        return
+    seoul = ZoneInfo("Asia/Seoul")
+    timestamp = snapshot.received_at.astimezone(seoul).strftime("%Y-%m-%d %H:%M:%S")
+    status = " · 최근 응답 429" if snapshot.status == 429 else ""
+    st.caption(f"{model} · {timestamp} KST 기준{status}")
+    for label, limit in (("일일 요청", snapshot.requests), ("분당 토큰", snapshot.tokens)):
+        remaining = f"{limit.remaining:,}" if limit.remaining is not None else "미제공"
+        total = f" / {limit.total:,}" if limit.total is not None else ""
+        st.text(f"{label} 잔여  {remaining}{total}")
+        reset = (limit.resets_at.astimezone(seoul).strftime("%Y-%m-%d %H:%M:%S KST")
+                 if limit.resets_at else "미제공")
+        st.caption(f"초기화 예정  {reset}")
+    st.caption("최근 응답 기준이며 실시간 잔여량이나 과금 정보와 다를 수 있습니다.")
+
+
 def clear_conversation():
     for key in ("conversation", "selected_sources", "saved_feedback_ids", "pending_feedback_id"):
         st.session_state.pop(key, None)
@@ -290,6 +312,7 @@ def render_answer(answer_id, question, result):
 
 
 
+usage_panel = None
 with st.sidebar:
     st.subheader("업무 메뉴")
     st.button("＋ 새 질문", type="primary", on_click=clear_conversation)
@@ -358,6 +381,8 @@ with st.sidebar:
         with st.expander("답변 평가 관리"):
             password = st.text_input("관리자 비밀번호", type="password", key="feedback-admin-password")
             if password and compare_digest(password.encode(), admin_password.encode()):
+                usage_panel = st.container()
+                st.button("최근 한도 정보 다시 표시")
                 try:
                     report = feedback_report()
                 except FeedbackStorageError as exc:
@@ -447,6 +472,11 @@ with thread:
                     st.html(highlighted_excerpt(source, question_text))
                     if source["excerpt_truncated"]:
                         st.caption("이 발췌문은 원문 일부입니다.")
+
+
+if usage_panel is not None:
+    with usage_panel:
+        render_groq_usage()
 
 
 st.divider()
